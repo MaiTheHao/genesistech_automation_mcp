@@ -1,0 +1,44 @@
+{
+  "apiVersion": "genesistech.node/v2",
+  "id": "example-node",
+  "role": "gateway",
+  "description": "Synthetic SSH password node — copy to config/nodes/example-cluster/example-node.json",
+  "access": "rw",
+  "connection": {
+    "type": "ssh",
+    "host": "192.0.2.10",
+    "user": "user",
+    "auth": { "method": "password", "passwordEnv": "GENESISTECH_EXAMPLE_NODE_SSH_PASSWORD" }
+  },
+  "apps": [
+    {
+      "name": "example-app",
+      "role": "gateway-app",
+      "context": "example",
+      "logSystem": "log4j2",
+      "logLevelsSupported": true
+    }
+  ],
+  "deploy": {
+    "primaryApp": "example-app",
+    "war": "artifacts/example-app.war",
+    "context": "example",
+    "build": { "type": "none" },
+    "config": [
+      {
+        "source": "config/nodes/example-cluster/files/example-node/config.properties",
+        "target": "/etc/example-app/config.properties",
+        "owner": "tomcat",
+        "group": "tomcat",
+        "mode": "0640"
+      }
+    ]
+  },
+  "logging": {
+    "engine": "log4j2",
+    "runtimeConfigurable": true,
+    "appName": "example-app",
+    "dropIn": "/etc/systemd/system/tomcat10.service.d/example.conf"
+  },
+  "probes": [{ "path": "/example/", "accept": [200] }]
+}

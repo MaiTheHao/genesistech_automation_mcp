@@ -1,0 +1,28 @@
+{
+  "apiVersion": "genesistech.cluster/v1",
+  "id": "example-cluster",
+  "description": "Synthetic example cluster — copy to config/clusters/example-cluster.json",
+  "defaults": {
+    "access": "rw",
+    "connection": { "port": 22 },
+    "tomcat": {
+      "service": "tomcat10",
+      "catalinaHome": "/usr/share/tomcat10",
+      "catalinaBase": "/var/lib/tomcat10",
+      "webapps": "/var/lib/tomcat10/webapps",
+      "configDir": "/etc/tomcat10",
+      "logsDir": "/var/log/tomcat10",
+      "httpPort": 8080,
+      "user": "tomcat",
+      "group": "tomcat",
+      "sudoMode": "password"
+    },
+    "deploy": { "backupDir": "/var/backups/genesistech-deploy" },
+    "logging": {
+      "readWritePaths": ["/etc/example-app/"],
+      "keys": ["ROOT_LOG_LEVEL", "APP_LOG_LEVEL"],
+      "presetDefault": "prod",
+      "files": ["catalina.{date}.log", "catalina.out"]
+    }
+  }
+}

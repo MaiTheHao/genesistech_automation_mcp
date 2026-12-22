@@ -1,0 +1,20 @@
+{
+  "apiVersion": "genesistech.node/v2",
+  "id": "example-local",
+  "role": "local",
+  "description": "Synthetic local node — no SSH, commands run on this machine",
+  "connection": {
+    "type": "local",
+    "sudoPasswordEnv": "GENESISTECH_EXAMPLE_LOCAL_SUDO_PASSWORD"
+  },
+  "deploy": {
+    "war": "artifacts/example-app.war",
+    "build": { "type": "none" },
+    "config": []
+  },
+  "logging": {
+    "engine": "log4j2",
+    "runtimeConfigurable": false,
+    "appName": "example-app"
+  }
+}

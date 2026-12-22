@@ -1,0 +1,15 @@
+node_modules/
+.env
+config/.env
+# Private cluster/node data — local only, never publish.
+config/clusters/*
+!config/clusters/.gitkeep
+config/nodes/*
+!config/nodes/.gitkeep
+dist/
+*.log
+.DS_Store
+__pycache__/
+*.pyc
+local/
+artifacts/

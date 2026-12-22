@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "genesistech.cluster/v1",
+  "title": "GenesisTech Cluster Config",
+  "description": "config/clusters/<cluster>.json — cluster metadata + defaults deep-merged under every node in config/nodes/<cluster>/. Arrays replace, objects merge.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "id"],
+  "properties": {
+    "apiVersion": { "const": "genesistech.cluster/v1" },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+    "description": { "type": "string" },
+    "defaults": {
+      "type": "object",
+      "description": "Partial genesistech.node/v2 config merged under each node. Common fields: access, connection (port/user/...), tomcat, deploy.backupDir, logging."
+    }
+  }
+}

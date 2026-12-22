@@ -1,0 +1,177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "genesistech.node/v2",
+  "title": "GenesisTech Node Config",
+  "description": "config/nodes/<cluster>/<node>.json — merged on top of config/clusters/<cluster>.json defaults, then validated. Secrets only as env var names (passwordEnv) or key paths; never commit secret values.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["apiVersion", "id", "role", "connection", "tomcat", "deploy", "logging"],
+  "properties": {
+    "apiVersion": { "const": "genesistech.node/v2" },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+    "role": { "type": "string", "examples": ["main", "gateway", "local"] },
+    "description": { "type": "string" },
+    "access": { "enum": ["ro", "rw"], "default": "rw" },
+    "connection": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type"],
+          "properties": {
+            "type": { "const": "local" },
+            "sudoPasswordEnv": { "type": "string" },
+            "sudoPassword": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "host", "user", "auth"],
+          "properties": {
+            "type": { "const": "ssh" },
+            "host": { "type": "string" },
+            "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 22 },
+            "user": { "type": "string" },
+            "auth": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["method"],
+                  "properties": {
+                    "method": { "const": "password" },
+                    "passwordEnv": { "type": "string" },
+                    "password": { "type": "string" }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["method"],
+                  "properties": {
+                    "method": { "const": "key" },
+                    "privateKeyPath": { "type": "string", "description": "Absolute or ~/path; omit to use ssh agent/default key." }
+                  }
+                }
+              ]
+            },
+            "connectTimeoutSeconds": { "type": "integer", "minimum": 1 },
+            "sudoPasswordEnv": { "type": "string" },
+            "sudoPassword": { "type": "string" }
+          }
+        }
+      ]
+    },
+    "tomcat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["service", "catalinaHome", "catalinaBase", "webapps", "configDir", "logsDir", "httpPort"],
+      "properties": {
+        "service": { "type": "string", "default": "tomcat10" },
+        "catalinaHome": { "type": "string" },
+        "catalinaBase": { "type": "string" },
+        "webapps": { "type": "string" },
+        "configDir": { "type": "string" },
+        "logsDir": { "type": "string" },
+        "httpPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "user": { "type": "string", "default": "tomcat" },
+        "group": { "type": "string", "default": "tomcat" },
+        "sudoMode": { "enum": ["password", "nopasswd"], "default": "password" }
+      }
+    },
+    "apps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "context"],
+        "properties": {
+          "name": { "type": "string" },
+          "role": { "type": "string" },
+          "context": { "type": "string" },
+          "logSystem": { "enum": ["log4j2", "logback", "unknown"] },
+          "logLevelsSupported": { "type": "boolean" },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "deploy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["war"],
+      "properties": {
+        "primaryApp": { "type": "string" },
+        "war": { "type": "string", "description": "Path to WAR (relative to repo root or absolute). Shared path allowed for multiple nodes." },
+        "context": { "type": "string", "default": "ROOT" },
+        "backupDir": { "type": "string", "default": "/var/backups/genesistech-deploy" },
+        "build": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["type"],
+              "properties": { "type": { "const": "none" } }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["type", "projectDir"],
+              "properties": {
+                "type": { "const": "maven" },
+                "projectDir": { "type": "string", "description": "Maven project directory (absolute or relative to repo root)." },
+                "skipTestsArgs": { "type": "array", "items": { "type": "string" } },
+                "verifyArgs": { "type": "array", "items": { "type": "string" } },
+                "requiredJavaMajor": { "type": "integer", "minimum": 8 }
+              }
+            }
+          ]
+        },
+        "config": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source", "target"],
+            "properties": {
+              "source": { "type": "string" },
+              "target": { "type": "string" },
+              "owner": { "type": "string", "default": "tomcat" },
+              "group": { "type": "string", "default": "tomcat" },
+              "mode": { "type": "string", "default": "0640" }
+            }
+          }
+        }
+      }
+    },
+    "logging": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["engine", "runtimeConfigurable"],
+      "properties": {
+        "engine": { "enum": ["log4j2", "logback", "unknown"] },
+        "runtimeConfigurable": { "type": "boolean" },
+        "appName": { "type": "string" },
+        "dropIn": { "type": "string" },
+        "readWritePaths": { "type": "array", "items": { "type": "string" } },
+        "keys": { "type": "array", "items": { "type": "string" } },
+        "presetDefault": { "enum": ["dev", "staging", "prod"] },
+        "files": { "type": "array", "items": { "type": "string" } },
+        "reason": { "type": "string" }
+      }
+    },
+    "probes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path"],
+        "properties": {
+          "path": { "type": "string" },
+          "accept": { "type": "array", "items": { "type": "integer" }, "default": [200] }
+        }
+      }
+    },
+    "metadata": { "type": "object" }
+  }
+}

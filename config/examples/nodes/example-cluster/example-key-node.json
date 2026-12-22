@@ -1,0 +1,24 @@
+{
+  "apiVersion": "genesistech.node/v2",
+  "id": "example-key-node",
+  "role": "gateway",
+  "description": "Synthetic SSH key node — no password required",
+  "connection": {
+    "type": "ssh",
+    "host": "192.0.2.20",
+    "user": "user",
+    "auth": { "method": "key", "privateKeyPath": "~/.ssh/example_key" },
+    "sudoPasswordEnv": "GENESISTECH_EXAMPLE_KEY_NODE_SUDO_PASSWORD"
+  },
+  "deploy": {
+    "war": "artifacts/example-app.war",
+    "build": { "type": "none" },
+    "config": []
+  },
+  "logging": {
+    "engine": "logback",
+    "runtimeConfigurable": false,
+    "appName": "example-app",
+    "reason": "Synthetic example: logback level hardcoded in WAR"
+  }
+}

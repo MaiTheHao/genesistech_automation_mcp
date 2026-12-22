@@ -1,0 +1,16 @@
+node_modules
+local
+.git
+.env
+config/.env
+config/clusters
+config/nodes
+artifacts
+test
+setup
+.agents
+INSTALLATION
+AGENTS.md
+README.md
+*.log
+.DS_Store

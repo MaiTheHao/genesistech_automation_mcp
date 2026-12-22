@@ -1,0 +1,26 @@
+{
+  "name": "genesistech-deploy-tool",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Config-driven control plane for SMRC/SMRS clusters (Node 24 + TypeScript, zero runtime deps, CLI + MCP stdio)",
+  "type": "module",
+  "bin": {
+    "genesistech": "./src/cli.ts",
+    "genesistech-mcp": "./src/mcp.ts"
+  },
+  "scripts": {
+    "genesistech": "node src/cli.ts",
+    "deploy": "node src/cli.ts deploy",
+    "node-info": "node src/cli.ts node-info",
+    "validate": "node src/cli.ts validate",
+    "mcp": "node src/mcp.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0"
+  }
+}

@@ -3,7 +3,13 @@ import os from "node:os";
 import path from "node:path";
 import type { LogEngine, ResolvedNode } from "../config/index.ts";
 import { getTransportService } from "../transport/index.ts";
-import { runtimeService, type ProbeResult } from "../runtime/index.ts";
+import {
+  assertWritable,
+  runtimeService,
+  type ProbeResult,
+} from "../runtime/index.ts";
+import type { ProgressReporter } from "../runtime/service.ts";
+import { DomainError } from "../shared/errors.ts";
 import { LOG_KEYS, LOG_PRESETS, shortName, type LogKey } from "./constants.ts";
 import { buildDropIn, keysForNode, normalizeLogKey, validateLevel } from "./dropin.ts";
 
@@ -17,13 +23,8 @@ function timestamp(): string {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
-function assertWritable(node: ResolvedNode, allowWrite: boolean | undefined): void {
-  if (node.access === "ro" && !allowWrite) {
-    throw new Error(
-      `node "${node.id}" là readonly (access=ro). Chỉ đọc/status/logs/verify được phép; ` +
-        `thêm --allow-write nếu người dùng yêu cầu rõ ràng thao tác ghi.`,
-    );
-  }
+function assertNotAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new DomainError("CANCELLED", "Operation cancelled");
 }
 
 function primaryContext(node: ResolvedNode): string {
@@ -60,6 +61,8 @@ export interface ApplyLogLevelsOptions {
   dryRun?: boolean;
   allowWrite?: boolean;
   timeoutSeconds?: number;
+  signal?: AbortSignal;
+  onProgress?: ProgressReporter;
 }
 
 export interface ApplyLogLevelsResult {
@@ -136,23 +139,43 @@ export class LogLevelsService {
   }
 
   async apply(node: ResolvedNode, options: ApplyLogLevelsOptions): Promise<ApplyLogLevelsResult> {
-    if (!options.dryRun) assertWritable(node, options.allowWrite);
+    assertNotAborted(options.signal);
+    if (!options.dryRun) assertWritable(node, options.allowWrite, "change log levels");
     if (!node.logging.runtimeConfigurable) {
-      throw new Error(
+      throw new DomainError(
+        "LOG_LEVELS_UNSUPPORTED",
         `${node.id} không hỗ trợ đổi log level runtime (engine=${node.logging.engine}): ` +
           (node.logging.reason ?? "runtimeConfigurable=false"),
+        {
+          details: {
+            nodeId: node.id,
+            engine: node.logging.engine,
+            reason: node.logging.reason ?? "runtimeConfigurable=false",
+          },
+        },
       );
     }
     if (!node.logging.dropIn) {
-      throw new Error(`node ${node.id} thiếu logging.dropIn trong contract`);
+      throw new DomainError(
+        "CONFIG_INVALID",
+        `node ${node.id} thiếu logging.dropIn trong contract`,
+        {
+          details: {
+            errors: [{ file: node.configPath, message: "thiếu logging.dropIn trong contract" }],
+          },
+        },
+      );
     }
 
     let presetLevels: Record<string, string> | undefined;
     if (options.preset) {
       const preset = LOG_PRESETS[options.preset];
       if (!preset) {
-        throw new Error(
-          `preset "${options.preset}" không hợp lệ; cho phép: ${Object.keys(LOG_PRESETS).join(", ")}`,
+        const allowed = Object.keys(LOG_PRESETS);
+        throw new DomainError(
+          "INVALID_PRESET",
+          `preset "${options.preset}" không hợp lệ; cho phép: ${allowed.join(", ")}`,
+          { details: { allowed } },
         );
       }
       presetLevels = { ...preset };
@@ -160,16 +183,33 @@ export class LogLevelsService {
     const parsedSet: Array<{ key: LogKey; value: string }> = [];
     for (const item of options.set ?? []) {
       const eq = item.indexOf("=");
-      if (eq <= 0) throw new Error(`--set cần dạng KEY=VALUE, nhận: ${item}`);
-      const key = normalizeLogKey(node, item.slice(0, eq));
-      parsedSet.push({ key, value: validateLevel(key, item.slice(eq + 1)) });
+      if (eq <= 0) {
+        throw new DomainError("INVALID_ARGUMENT", `set cần dạng KEY=VALUE, nhận: ${item}`);
+      }
+      try {
+        const key = normalizeLogKey(node, item.slice(0, eq));
+        parsedSet.push({ key, value: validateLevel(key, item.slice(eq + 1)) });
+      } catch (error) {
+        throw new DomainError(
+          "INVALID_ARGUMENT",
+          error instanceof Error ? error.message : String(error),
+        );
+      }
     }
 
     const actual = this.detectEngine(node);
     if (actual !== "unknown" && actual !== node.logging.engine) {
-      throw new Error(
+      throw new DomainError(
+        "ENGINE_MISMATCH",
         `Contract logging.engine=${node.logging.engine} nhưng WAR thực tế dùng ${actual}; ` +
           `sửa contract hoặc nâng cấp WAR trước khi đổi log level.`,
+        {
+          details: {
+            nodeId: node.id,
+            contractEngine: node.logging.engine,
+            actualEngine: actual,
+          },
+        },
       );
     }
 
@@ -212,6 +252,7 @@ export class LogLevelsService {
       };
     }
 
+    assertNotAborted(options.signal);
     const dropInPath = node.logging.dropIn;
     const dropInDir = path.dirname(dropInPath);
     const dropInContent = buildDropIn(node, levels);
@@ -259,7 +300,10 @@ echo "BACKUP=${backup}"
       };
     }
 
-    const ready = await runtimeService.waitReady(node, options.timeoutSeconds ?? 180);
+    const ready = await runtimeService.waitReady(node, options.timeoutSeconds ?? 180, {
+      signal: options.signal,
+      onProgress: options.onProgress,
+    });
     lines.push(
       `ready sau ${ready.elapsedSeconds}s  service=${ready.active}  probes: ` +
         ready.probes.map((probe) => `${probe.path}=${probe.code}`).join(" "),

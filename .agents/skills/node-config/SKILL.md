@@ -1,6 +1,6 @@
 ---
 name: node-config
-description: Cấu hình cluster/node cho GenesisTech Deploy Control Plane (node-agnostic): thêm cluster ở config/clusters/<cluster>.json và node ở config/nodes/<cluster>/<node>.json; khai báo connection local hoặc ssh password/key, sudo rules, deploy.war + build maven + config files, logging contract, secret env (GENESISTECH_<ID>_SSH_PASSWORD placeholder); kiểm tra bằng npm run genesistech -- validate / show / node-info. Dùng khi cần thêm node, sửa cấu hình cluster/node hoặc thêm file config cho node; không dùng khi chỉ deploy/xem log (dùng skill cicd).
+description: Cấu hình cluster/node cho GenesisTech Deploy Control Plane (node-agnostic, MCP-first): thêm cluster ở config/clusters/<cluster>.json và node ở config/nodes/<cluster>/<node>.json; khai báo connection local hoặc ssh password/key, sudo rules, deploy.war + build maven + config files, apps[] multi-app/hybrid (war, configDir), logging contract, secret env (GENESISTECH_<ID>_SSH_PASSWORD placeholder); kiểm tra bằng MCP validate / inventory và resources genesistech://schemas/cluster, genesistech://schemas/node. Dùng khi cần thêm node, sửa cấu hình cluster/node hoặc thêm file config cho node; không dùng khi chỉ deploy/xem log (dùng skill cicd).
 ---
 
 # Node Config — cấu hình cluster & node
@@ -213,13 +213,42 @@ ssh agent / khóa mặc định):
   - `{ "type": "maven", "projectDir": "example-project" }` — build maven; `projectDir` required
     (tương đối repo root hoặc absolute); optional `skipTestsArgs`, `verifyArgs`,
     `requiredJavaMajor`. Sau build WAR phải tồn tại tại `deploy.war`.
-- `deploy.config[]`: danh sách file config đẩy lên node khi deploy `--with-config`:
+- `deploy.config[]`: danh sách file config đẩy lên node khi deploy với `with_config: true`:
   - `source` (required): đường dẫn file local (tương đối repo root hoặc absolute). Quy ước đặt
     dưới `config/nodes/<cluster>/files/<node>/`.
   - `target` (required): đường dẫn absolute trên node.
   - `owner`/`group`: mặc định `"tomcat"`; `mode`: mặc định `"0640"`.
 
-### 2.5 Logging contract
+### 2.5 Apps — multi-app/hybrid (`apps[]`, `apps[].war`, `apps[].configDir`)
+
+`apps[]` (mặc định `[]`) khai báo các app trên node, dùng cho node multi-app hoặc hybrid (vd vừa
+log4j2 vừa logback, nhiều WAR/context):
+
+- `name` (required) + `context` (required): tên app logic và Tomcat context của app.
+- `role`, `logSystem` (`log4j2|logback|unknown`), `logLevelsSupported` (boolean), `reason`: metadata
+  logging/probe.
+- `war` (optional): đường dẫn WAR riêng cho app (tương đối repo root hoặc absolute); dùng khi node
+  có nhiều WAR hoặc artifact khác `deploy.war`. MCP `deploy` chọn app qua tham số `app` thay vì
+  deploy mặc định.
+- `configDir` (optional): thư mục config trên node của riêng app (absolute; vd
+  `/etc/example-app`); dùng khi app có config/log tách khỏi `tomcat.configDir`.
+
+```json
+"apps": [
+  {
+    "name": "example-app",
+    "context": "example",
+    "war": "artifacts/example-app.war",
+    "configDir": "/etc/example-app",
+    "logSystem": "log4j2",
+    "logLevelsSupported": true
+  }
+]
+```
+
+Nếu `apps` rỗng, tool dùng `deploy.war`/`deploy.context` như bình thường (node single-app).
+
+### 2.6 Logging contract
 
 ```json
 {
@@ -245,12 +274,11 @@ ssh agent / khóa mặc định):
 - Optional: `appName`, `readWritePaths` (các path service được ghi khi `ProtectSystem=strict`),
   `presetDefault` (`dev|staging|prod`), `files` (pattern file log, `{date}` được thay ngày),
   `reason` (giải thích vì sao không runtime-configurable/engine đặc biệt).
-- `apps[]`: mỗi app optional `role`, `logSystem` (`log4j2|logback|unknown`), `logLevelsSupported`
-  (boolean), `reason`; `name` + `context` required.
+- `apps[]`: xem 2.5 (`war`, `configDir` optional cho multi-app/hybrid).
 - `probes[]`: `{ "path": "/...", "accept": [200, ...] }` — `path` required, `accept` mặc định
   `[200]`. Tool probe bằng HTTP tới node sau khi start/deploy.
-- Tool `log-levels` tự đọc WAR thực tế để detect engine: `--show` cảnh báo nếu lệch contract;
-  lệnh ghi (`--preset`/`--set`) từ chối nếu engine thực tế lệch `logging.engine`.
+- Tool `get_log_levels` tự đọc WAR thực tế để detect engine: cảnh báo nếu lệch contract;
+  `set_log_levels` (`preset`/`set`) từ chối nếu engine thực tế lệch `logging.engine`.
 
 ## 3. Secret & env convention
 
@@ -262,21 +290,17 @@ ssh agent / khóa mặc định):
   `GENESISTECH_EXAMPLE_NODE_SSH_PASSWORD`.
 - `config/.env.example` là template generic; copy sang `config/.env` rồi điền giá trị local.
 
-## 4. Validation & kiểm tra
+## 4. Validation & kiểm tra (MCP-first)
 
-```bash
-npm run genesistech -- validate
-npm run genesistech -- validate --json
-npm run genesistech -- validate --cluster example-cluster --json
-npm run genesistech -- show example-cluster/example-node --json
-npm run genesistech -- node-info example-cluster/example-node --json
-npm run genesistech -- list --json
-```
+- Dùng MCP tool `validate` (`cluster?`) để kiểm tra JSON parse, schema, id trùng tên file, cluster
+  dir thiếu cluster file, stray node file, field lạ, `logging.runtimeConfigurable=true` thiếu
+  `dropIn`/`keys`, sudo rule thiếu `sudoPasswordEnv` (local/key + `sudoMode=password`).
+- Dùng MCP tool `inventory` (`node?`, `cluster?`, `format?: "summary"|"full"`) để xem config public
+  của node (`PublicNode`, secret được lược bỏ; `secrets.authResolved` / `secrets.sudoResolved`
+  cho biết env secret đã resolve được chưa).
+- Schema chuẩn: resource `genesistech://schemas/cluster` và `genesistech://schemas/node` (hoặc
+  `contracts/cluster.schema.json`, `contracts/node.schema.json`).
+- Sau khi sửa config, gọi lại `validate`; trước khi deploy thật nên gọi `deploy` với
+  `dry_run: true` (xem skill `cicd`).
 
-- `validate` kiểm tra JSON parse, schema, id trùng tên file, cluster dir thiếu cluster file,
-  stray node file, field lạ, `logging.runtimeConfigurable=true` thiếu `dropIn`/`keys`, sudo rule
-  thiếu `sudoPasswordEnv` (local/key + `sudoMode=password`).
-- `show`/`node-info` trả `PublicNode` (secret được lược bỏ); `secrets.authResolved` /
-  `secrets.sudoResolved` cho biết env secret đã resolve được chưa.
-- Sau khi sửa config, chạy lại `validate`; trước khi deploy thật nên chạy
-  `npm run genesistech -- deploy <selector> --dry-run` (xem skill `cicd`).
+CLI fallback khi không có MCP client: xem `docs/cli-reference.md`.

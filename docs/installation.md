@@ -1,7 +1,6 @@
-# HUMAN — cài đặt & vận hành nhanh
+# Cài đặt nhanh cho người vận hành
 
-Manual cho người. Ví dụ dùng placeholder synthetic (`example-cluster`, `example-node`,
-`192.0.2.10`, `user`); dữ liệu thật chỉ nằm trong `config/` và secret trong `config/.env`.
+Manual cài đặt, cấu hình cluster/node/secret, kiểm tra và troubleshooting. Ví dụ dùng placeholder synthetic (`example-cluster`, `example-node`, `192.0.2.10`, `user`); dữ liệu thật chỉ nằm trong `config/` và secret trong `config/.env`.
 
 ## 1. Chuẩn bị máy
 
@@ -13,8 +12,8 @@ Manual cho người. Ví dụ dùng placeholder synthetic (`example-cluster`, `e
 
 ```bash
 cd <repo-root>
-node --version          # v24.x
-npm install             # optional, cần cho npm run typecheck
+node --version              # v24.x
+npm install                 # optional, cần cho npm run typecheck
 npm run genesistech -- validate --json
 ```
 
@@ -22,33 +21,28 @@ Nếu `validate` báo lỗi vì chưa có config, sang mục 2.
 
 ## 2. Cấu hình cluster / node / secret
 
-> **Private data:** `config/clusters/`, `config/nodes/` và `config/.env` đều **gitignored** — dữ
-> liệu node/cluster thật không publish lên repo. Template synthetic tracked nằm ở
-> `config/examples/`. Repo mới clone sẽ trống 2 thư mục này; copy template để bắt đầu nhanh:
->
-> ```bash
-> cp config/examples/clusters/example-cluster.json config/clusters/
-> cp -r config/examples/nodes/example-cluster config/nodes/
-> npm run genesistech -- validate --json
-> ```
+> **Private data:** `config/clusters/`, `config/nodes/` và `config/.env` đều **gitignored** — dữ liệu node/cluster thật không publish lên repo. Template synthetic tracked nằm ở `config/examples/`. Repo mới clone sẽ trống 2 thư mục này; copy template để bắt đầu nhanh:
+
+```bash
+cp config/examples/clusters/example-cluster.json config/clusters/
+cp -r config/examples/nodes/example-cluster config/nodes/
+npm run genesistech -- validate --json
+```
 
 ### 2.1 Secret
 
 ```bash
 cp config/.env.example config/.env
 chmod 600 config/.env
-# sửa config/.env: điền các biến như GENESISTECH_<NODE_ID_UPPER>_SSH_PASSWORD=...
+# sửa config/.env: điền các biến như GENESISTECH_EXAMPLE_NODE_SSH_PASSWORD=...
 ```
 
-- Thứ tự ưu tiên: **process env > `config/.env` > `.env` repo root**. Cả hai file `.env` đều
-  gitignored; **không commit secret**, không ghi password plaintext vào node config.
-- Node config chỉ tham chiếu *tên biến*: `connection.auth.passwordEnv` /
-  `connection.sudoPasswordEnv`.
+- Thứ tự ưu tiên: **process env > `config/.env` > `.env` repo root**. Cả hai file `.env` đều gitignored; **không commit secret**, không ghi password plaintext vào node config.
+- Node config chỉ tham chiếu *tên biến*: `connection.auth.passwordEnv` / `connection.sudoPasswordEnv`.
 
 ### 2.2 Thêm cluster
 
-Tạo `config/clusters/<cluster>.json` (`id` trùng tên file) hoặc copy
-`config/examples/clusters/example-cluster.json` rồi sửa:
+Tạo `config/clusters/<cluster>.json` (`id` trùng tên file) hoặc copy `config/examples/clusters/example-cluster.json` rồi sửa:
 
 ```json
 {
@@ -76,15 +70,12 @@ Tạo `config/clusters/<cluster>.json` (`id` trùng tên file) hoặc copy
 }
 ```
 
-`defaults` được deep-merge dưới mọi node trong cluster (object merge; array/số/string/boolean
-bị node ghi đè). Mỗi cluster độc lập; thêm cluster mới = thêm 1 file + thư mục node tương ứng.
+`defaults` được deep-merge dưới mọi node trong cluster (object merge; array/số/string/boolean bị node ghi đè). Mỗi cluster độc lập; thêm cluster mới = thêm 1 file + thư mục node tương ứng.
 
 ### 2.3 Thêm node
 
-Tạo `config/nodes/<cluster>/<node>.json` (`id` trùng tên file) + file config riêng (nếu có) vào
-`config/nodes/<cluster>/files/<node>/`. Template có sẵn 3 kiểu node:
-`config/examples/nodes/example-cluster/{example-node,example-key-node,example-local}.json`
-(SSH password / SSH key / local); copy cả thư mục:
+Tạo `config/nodes/<cluster>/<node>.json` (`id` trùng tên file) + file config riêng (nếu có) vào `config/nodes/<cluster>/files/<node>/`. Template có sẵn 3 kiểu node: `config/examples/nodes/example-cluster {example-node,example-key-node,example-local}.json` (SSH password / SSH key / local); copy cả thư mục:
+
 `cp -r config/examples/nodes/example-cluster config/nodes/`.
 
 **SSH password** (khuyến nghị dùng env):
@@ -132,10 +123,7 @@ Tạo `config/nodes/<cluster>/<node>.json` (`id` trùng tên file) + file config
 }
 ```
 
-**SSH key** (không cần password): thay `auth` bằng
-`{ "method": "key", "privateKeyPath": "~/.ssh/example_key" }` (bỏ `privateKeyPath` để dùng ssh
-agent/key mặc định). Nếu `tomcat.sudoMode: "password"` và dùng local/key → cần thêm
-`connection.sudoPasswordEnv`; hoặc đổi `sudoMode: "nopasswd"`.
+**SSH key** (không cần password): thay `auth` bằng `{ "method": "key", "privateKeyPath": "~/.ssh/example_key" }` (bỏ `privateKeyPath` để dùng ssh agent/key mặc định). Nếu `tomcat.sudoMode: "password"` và dùng local/key → cần thêm `connection.sudoPasswordEnv`; hoặc đổi `sudoMode: "nopasswd"`.
 
 **Local node** (không SSH):
 
@@ -152,11 +140,9 @@ agent/key mặc định). Nếu `tomcat.sudoMode: "password"` và dùng local/ke
 
 Các điểm chính:
 - `deploy.war`: đường dẫn WAR (tương đối repo root hoặc absolute) — dùng chung hay riêng tùy ý.
-- `deploy.build`: `{ "type": "none" }` hoặc `{ "type": "maven", "projectDir": "<source-dir>" }`
-  (build xong WAR phải tồn tại ở `deploy.war`).
+- `deploy.build`: `{ "type": "none" }` hoặc `{ "type": "maven", "projectDir": "<source-dir>" }` (build xong WAR phải tồn tại ở `deploy.war`).
 - `access: "ro"` chặn mọi thao tác ghi nếu không có `--allow-write`.
-- Schema đầy đủ: `contracts/cluster.schema.json`, `contracts/node.schema.json`; hướng dẫn chi
-  tiết: `.agents/skills/node-config/SKILL.md`.
+- Schema đầy đủ: `contracts/cluster.schema.json`, `contracts/node.schema.json`; hướng dẫn chi tiết: `.agents/skills/node-config/SKILL.md`.
 
 ### 2.4 Kiểm tra
 
@@ -168,8 +154,7 @@ npm run genesistech -- node-info example-cluster/example-node
 npm run genesistech -- show example-cluster/example-node --json
 ```
 
-`node-info`/`show` trả JSON public (secret đã lược bỏ) kèm `secrets.authResolved` /
-`secrets.sudoResolved` — nếu `false`, kiểm tra lại tên biến env trong `config/.env`.
+`node-info`/`show` trả JSON public (secret đã lược bỏ) kém `secrets.authResolved` / `secrets.sudoResolved` — nếu `false`, kiểm tra lại tên biến env trong `config/.env`.
 
 ## 3. Vận hành bằng CLI
 
@@ -190,9 +175,8 @@ npm run genesistech -- log-levels <selector> --set APP_LOG_LEVEL=INFO [--no-rest
 Quy trình an toàn:
 1. `node-info --json` + `validate --json`.
 2. `verify` / `status` / `logs` để xem trạng thái hiện tại.
-3. `deploy --dry-run` → deploy thật (tool tự backup WAR/config cũ vào `deploy.backupDir/<stamp>`
-   trước khi stop/install/start).
-4. Node `ro`: chỉ thêm `--allow-write` khi thực sự được yêu cầu.
+3. `deploy --dry-run` → deploy thật (tool tự backup WAR/config cũ vào `deploy.backupDir/<stamp>` trước khi stop/install/start).
+4. Node `ro`: chỉ thêm `--allow-write` khi người dùng yêu cầu rõ ràng.
 
 ## 4. Kết nối agent qua MCP (local)
 
@@ -211,9 +195,7 @@ Thêm vào `opencode.jsonc` (`~/.config/opencode/opencode.jsonc`):
 }
 ```
 
-Client generic dùng `mcpServers` — xem `INSTALLATION/MCP.md`. Restart agent/OpenCode; agent sẽ
-thấy các tool `list_clusters`, `list_nodes`, `get_node`, `validate_config`, `verify_node`,
-`node_status`, `service_control`, `deploy_node`, `get_logs`, `get_log_levels`, `set_log_levels`.
+Client generic dùng `mcpServers` — xem file `docs/docker.md`. Restart agent/OpenCode; agent sẽ thấy các tool `list_clusters`, `list_nodes`, `get_node`, `validate_config`, `verify_node`, `node_status`, `service_control`, `deploy_node`, `get_logs`, `get_log_levels`, `set_log_levels`.
 
 ## 5. Kiểm tra & test repo
 
@@ -245,11 +227,7 @@ docker run --rm -i --network host \
   genesistech-deploy-mcp
 ```
 
-Lưu ý: phải có `-i`, **không dùng `-t`**; `--network host` để thấy mạng host/Tailscale; SSH agent
-thêm `-v "$SSH_AUTH_SOCK:/ssh-agent" -e SSH_AUTH_SOCK=/ssh-agent`; node `local` trong container
-chạy trong namespace container (không có systemd host); image slim không có Maven/JDK21 (dùng
-host CLI nếu `build.type: "maven"`); UID khác 1000 thì thêm `--user "$(id -u):$(id -g)"` +
-`-e HOME=/home/node`.
+Lưu ý: phải có `-i`, **không dùng `-t`**; `--network host` để thấy mạng host/Tailscale; SSH agent thêm `-v "$SSH_AUTH_SOCK:/ssh-agent" -e SSH_AUTH_SOCK=/ssh-agent`; node `local` trong container chạy trong namespace container (không có systemd host); image slim không có Maven/JDK21 (dùng host CLI nếu `build.type: "maven"`); UID khác 1000 thì thêm `--user "$(id -u):$(id -g)"` + `-e HOME=/home/node`.
 
 ## 7. Troubleshooting nhanh
 
@@ -263,5 +241,5 @@ host CLI nếu `build.type: "maven"`); UID khác 1000 thì thêm `--user "$(id -
 | `readonly (access=ro)` | Đúng thiết kế; cần `--allow-write` nếu người dùng yêu cầu rõ ràng |
 | `logback ... không hỗ trợ đổi log level` | Node khai báo `logging.runtimeConfigurable: false`; chỉ xem được |
 | SSH key không tìm thấy | `privateKeyPath` là absolute hoặc `~/...`; host: `~` = home user; container: mount vào `/home/node/.ssh` |
-| MCP client không thấy tool | Restart client; kiểm tra `node <repo-root>/src/mcp.ts` chạy được bằng handshake test trong `MCP.md` |
+| MCP client không thấy tool | Restart client; kiểm tra `node <repo-root>/src/mcp.ts` chạy được bằng handshake test trong `docs/docker.md` |
 | Docker MCP lỗi parse JSON | Quên `-i` hoặc dùng `-t`; bỏ `-t`, giữ `-i` |

@@ -1,5 +1,6 @@
 import type { ResolvedNode } from "../config/index.ts";
 import { getTransportService, shQuote } from "../transport/index.ts";
+import { DomainError } from "../shared/errors.ts";
 import { normalizeProbes, probeCommand } from "./probes.ts";
 
 export interface ProbeResult {
@@ -23,6 +24,8 @@ export interface WaitReadyResult {
 export interface ControlServiceOptions {
   timeoutSeconds?: number;
   allowWrite?: boolean;
+  signal?: AbortSignal;
+  onProgress?: ProgressReporter;
 }
 
 export interface ControlServiceResult {
@@ -34,10 +37,49 @@ export interface ControlServiceResult {
 
 export type ServiceAction = "start" | "stop" | "restart";
 
+export interface ProgressEvent {
+  phase: string;
+  message: string;
+  nodeId?: string;
+  service?: string;
+  action?: string;
+  active?: string;
+  probes?: ProbeResult[];
+  elapsedSeconds?: number;
+  [key: string]: unknown;
+}
+
+export type ProgressReporter = (event: ProgressEvent) => void;
+
+export interface RuntimeHooks {
+  signal?: AbortSignal;
+  onProgress?: ProgressReporter;
+}
+
 const POLL_INTERVAL_MS = 2000;
 
-export function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function cancelled(): DomainError {
+  return new DomainError("CANCELLED", "Operation cancelled");
+}
+
+function assertNotAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw cancelled();
+}
+
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(cancelled());
+  return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onAbort = (): void => {
+      if (timer !== undefined) clearTimeout(timer);
+      reject(cancelled());
+    };
+    timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, Math.max(0, ms));
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 export function assertWritable(
@@ -46,9 +88,20 @@ export function assertWritable(
   action: string,
 ): void {
   if (node.access === "ro" && !allowWrite) {
-    throw new Error(
-      `node "${node.id}" có access="ro": cần allowWrite (--allow-write) để ${action}`,
+    const error = new DomainError(
+      "READONLY_NODE",
+      `node "${node.id}" is readonly (access="ro") and cannot ${action}`,
+      {
+        hint: "Set allow_write=true only if user explicitly requested a write, or dry_run=true to plan.",
+        retryWith: { allow_write: true },
+      },
     );
+    // Keep the legacy error string informative for callers that regex-match it.
+    Object.defineProperty(error, "toString", {
+      value: () => `${error.name}: ${error.message} (allowWrite required; hint: ${error.hint ?? ""})`,
+      enumerable: false,
+    });
+    throw error;
   }
 }
 
@@ -93,28 +146,54 @@ export class RuntimeService {
     };
   }
 
-  async waitReady(node: ResolvedNode, timeoutSeconds = 180): Promise<WaitReadyResult> {
+  async waitReady(
+    node: ResolvedNode,
+    timeoutSeconds = 180,
+    hooks: RuntimeHooks = {},
+  ): Promise<WaitReadyResult> {
+    const { signal, onProgress } = hooks;
+    assertNotAborted(signal);
     const started = Date.now();
     const deadline = started + timeoutSeconds * 1000;
     let active = "";
     let probes: ProbeResult[] = [];
     for (;;) {
+      assertNotAborted(signal);
       active = this.isActive(node);
       probes = this.probes(node);
+      const elapsedSeconds = (Date.now() - started) / 1000;
+      onProgress?.({
+        phase: "wait_ready",
+        message: `node "${node.id}" service=${active || "unknown"} ready=${active === "active" && probes.every((probe) => probe.accepted)}`,
+        nodeId: node.id,
+        service: node.tomcat.service,
+        active,
+        probes,
+        elapsedSeconds,
+      });
       if (active === "active" && probes.every((probe) => probe.accepted)) {
         return {
-          elapsedSeconds: (Date.now() - started) / 1000,
+          elapsedSeconds,
           active,
           probes,
         };
       }
       const remaining = deadline - Date.now();
       if (remaining <= 0) break;
-      await sleep(Math.min(POLL_INTERVAL_MS, remaining));
+      await sleep(Math.min(POLL_INTERVAL_MS, remaining), signal);
     }
     const probeText = probes.map((probe) => `${probe.path}=${probe.code}`).join(" ");
-    throw new Error(
+    throw new DomainError(
+      "TIMEOUT",
       `Hết ${timeoutSeconds}s node "${node.id}" chưa ready: service=${active || "unknown"} probes=${probeText || "n/a"}`,
+      {
+        details: {
+          nodeId: node.id,
+          service: node.tomcat.service,
+          active,
+          probes,
+        },
+      },
     );
   }
 
@@ -124,15 +203,31 @@ export class RuntimeService {
     options: ControlServiceOptions = {},
   ): Promise<ControlServiceResult> {
     if (action !== "start" && action !== "stop" && action !== "restart") {
-      throw new Error(`action không hợp lệ "${String(action)}" (dùng start|stop|restart)`);
+      throw new DomainError(
+        "INVALID_ARGUMENT",
+        `action không hợp lệ "${String(action)}" (dùng start|stop|restart)`,
+      );
     }
+    const { signal, onProgress } = options;
+    assertNotAborted(signal);
     assertWritable(node, options.allowWrite, `systemctl ${action}`);
     const transport = getTransportService().forNode(node);
+    onProgress?.({
+      phase: "control_service",
+      message: `systemctl ${action} ${node.tomcat.service}`,
+      nodeId: node.id,
+      service: node.tomcat.service,
+      action,
+    });
+    assertNotAborted(signal);
     transport.run(`systemctl ${action} ${shQuote(node.tomcat.service)}`, { sudo: true });
     if (action === "stop") {
       return { action, nodeId: node.id };
     }
-    const ready = await this.waitReady(node, options.timeoutSeconds ?? 180);
+    const ready = await this.waitReady(node, options.timeoutSeconds ?? 180, {
+      signal,
+      onProgress,
+    });
     return {
       action,
       nodeId: node.id,

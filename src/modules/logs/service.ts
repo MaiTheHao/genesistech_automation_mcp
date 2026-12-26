@@ -3,6 +3,7 @@ import path from "node:path";
 import { spawnSync, type ChildProcess } from "node:child_process";
 import type { ResolvedNode } from "../config/index.ts";
 import { getTransportService } from "../transport/index.ts";
+import { DomainError } from "../shared/errors.ts";
 
 function shQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
@@ -14,6 +15,18 @@ function timestamp(): string {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
+function assertCount(value: number, name = "lines"): number {
+  if (!Number.isInteger(value) || value < 0) {
+    throw new DomainError(
+      "INVALID_ARGUMENT",
+      `${name} phải là số nguyên >= 0, nhận: ${String(value)}`,
+    );
+  }
+  return value;
+}
+
+export type LogsPreset = "smrsiot_telemetry" | "smrc_telemetry";
+
 export interface LogsOptions {
   lines?: number;
   grep?: string;
@@ -21,6 +34,7 @@ export interface LogsOptions {
   fetch?: string;
   journal?: number;
   file?: string;
+  preset?: LogsPreset;
 }
 
 const DEFAULT_LOG_FILES = [
@@ -32,8 +46,25 @@ const DEFAULT_LOG_FILES = [
   "smrsiot/app.log",
 ];
 
+const SMSRIOT_TELEMETRY_GREP =
+  "TelemetryController|Failed to collect telemetry|SHT40|Temperature|BH1750|SCD40|PM2\\.5";
+const SMRC_TELEMETRY_GREP =
+  "GLOBAL_TELEMETRY_COLLECTION_JOB|Starting batch collection|Source \\[";
+
+function missingLogFiles(node: ResolvedNode, message?: string): DomainError {
+  return new DomainError(
+    "LOG_FILES_NOT_FOUND",
+    message ?? `Không tìm thấy file log nào trên ${node.id} theo contract logging.files.`,
+    {
+      hint: "Read systemd journal or specify file.",
+      retryWith: { source: "journal", lines: 80 },
+    },
+  );
+}
+
 export class LogsService {
   resolveFiles(node: ResolvedNode, options: LogsOptions = {}): string[] {
+    if (options.lines !== undefined) assertCount(options.lines, "lines");
     const transport = getTransportService().forNode(node);
     let candidates: string[];
     if (options.file) {
@@ -70,13 +101,11 @@ export class LogsService {
   }
 
   read(node: ResolvedNode, options: LogsOptions = {}): { text: string; files: string[] } {
+    const n = assertCount(options.lines ?? 120, "lines");
     const files = this.resolveFiles(node, options);
     if (files.length === 0) {
-      throw new Error(
-        `Không tìm thấy file log nào trên ${node.id} theo contract logging.files. Dùng --journal hoặc --file.`,
-      );
+      throw missingLogFiles(node);
     }
-    const n = options.lines ?? 120;
     const quoted = files.map(shQuote).join(" ");
     const transport = getTransportService().forNode(node);
     if (options.grep) {
@@ -97,13 +126,41 @@ done`;
     return { text: result.stdout, files };
   }
 
-  journal(node: ResolvedNode, lines: number): { text: string } {
+  journal(node: ResolvedNode, lines: number, grep?: string): { text: string } {
+    const n = assertCount(lines, "lines");
     const transport = getTransportService().forNode(node);
-    const result = transport.run(
-      `journalctl -u ${shQuote(node.tomcat.service)} -n ${lines} --no-pager`,
-      { sudo: true },
-    );
+    const base = `journalctl -u ${shQuote(node.tomcat.service)} -n ${n} --no-pager`;
+    const command = grep ? `${base} | grep -E -- ${shQuote(grep)} || true` : base;
+    const result = transport.run(command, { sudo: true });
     return { text: result.stdout };
+  }
+
+  readPreset(
+    node: ResolvedNode,
+    options: LogsOptions = {},
+  ): { text: string; files?: string[] } {
+    if (options.lines !== undefined) assertCount(options.lines, "lines");
+    if (options.journal !== undefined) assertCount(options.journal, "journal");
+    switch (options.preset) {
+      case "smrsiot_telemetry": {
+        const lines = options.journal ?? options.lines ?? 120;
+        const grep = options.grep ?? SMSRIOT_TELEMETRY_GREP;
+        return this.journal(node, lines, grep);
+      }
+      case "smrc_telemetry": {
+        const grep = options.grep ?? SMRC_TELEMETRY_GREP;
+        return this.read(node, {
+          ...options,
+          file: options.file ?? "application.log",
+          grep,
+        });
+      }
+      default:
+        throw new DomainError(
+          "INVALID_ARGUMENT",
+          `preset log không hợp lệ: ${String(options.preset)}`,
+        );
+    }
   }
 
   fetch(
@@ -112,7 +169,9 @@ done`;
     options: LogsOptions = {},
   ): { archivePath: string; extractDir: string; bytes: number; files: string[] } {
     const files = this.resolveFiles(node, options);
-    if (files.length === 0) throw new Error(`Không có file log để tải trên ${node.id}`);
+    if (files.length === 0) {
+      throw missingLogFiles(node, `Không có file log để tải trên ${node.id}`);
+    }
     const outDir = path.resolve(targetDir);
     fs.mkdirSync(outDir, { recursive: true });
     const stamp = timestamp();
@@ -131,6 +190,8 @@ done`;
   }
 
   follow(node: ResolvedNode, options: LogsOptions = {}): { child: ChildProcess; files: string[] } {
+    if (options.lines !== undefined) assertCount(options.lines, "lines");
+    if (options.journal !== undefined) assertCount(options.journal, "journal");
     const files = this.resolveFiles(node, options);
     const n = options.journal !== undefined ? options.journal : options.lines ?? 80;
     const inner =

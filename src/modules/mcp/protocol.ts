@@ -1,6 +1,15 @@
 export const JSONRPC_VERSION = "2.0" as const;
-export const DEFAULT_PROTOCOL_VERSION = "2024-11-05";
-export const MCP_SERVER_INFO = { name: "genesistech-deploy-tool", version: "2.0.0" } as const;
+
+export const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
+export type SupportedProtocolVersion = (typeof SUPPORTED_PROTOCOL_VERSIONS)[number];
+
+export const LATEST_PROTOCOL_VERSION: SupportedProtocolVersion = "2025-06-18";
+export const DEFAULT_PROTOCOL_VERSION: SupportedProtocolVersion = "2024-11-05";
+
+export const MCP_SERVER_INFO = {
+  name: "genesistech-deploy-tool",
+  version: "3.0.0",
+} as const;
 
 export const ERROR_CODES = {
   parseError: -32700,
@@ -8,7 +17,18 @@ export const ERROR_CODES = {
   methodNotFound: -32601,
   invalidParams: -32602,
   internalError: -32603,
+  resourceNotFound: -32002,
 } as const;
+
+export const MCP_INSTRUCTIONS = `GenesisTech control plane for SMRC/SMRS/SMRSIOT Tomcat nodes.
+Selectors: <node> or <cluster>/<node>; pass \`cluster\` to scope lists or disambiguate.
+Rules:
+- Never guess node data; use \`inventory\` (summary default; format="full" for details) or \`genesistech://inventory\`.
+- Read first: \`health\`, \`logs\`, \`get_log_levels\`, \`smrsiot\`, \`smrc\` are read-only.
+- Mutations: \`service\`, \`deploy\` (supports \`app\` on hybrid nodes), \`set_log_levels\`, \`app_config\`. Always run \`dry_run=true\` first, confirm plan with user, then apply.
+- access="ro" rejects writes unless \`allow_write=true\` (only when user explicitly requests a write).
+- On isError, parse JSON \`{error:{code,message,hint,retryWith}}\` and follow \`retryWith\`.
+- Live log follow/fetch are CLI-only; \`logs\` returns bounded snapshots (use \`preset="smrsiot_telemetry"\` for SMRSIOT journal logs).`;
 
 export type JsonRpcId = string | number | null;
 
@@ -29,6 +49,11 @@ export interface JsonRpcErrorResponse {
 }
 
 export type JsonRpcResponse = JsonRpcSuccessResponse | JsonRpcErrorResponse;
+
+export interface McpRequestContext {
+  signal: AbortSignal;
+  progress?: (update: { progress: number; total?: number; message?: string }) => void;
+}
 
 export function success(id: JsonRpcId, result: unknown): JsonRpcSuccessResponse {
   return { jsonrpc: JSONRPC_VERSION, id, result };
@@ -54,5 +79,12 @@ export class InvalidParamsError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "InvalidParamsError";
+  }
+}
+
+export class ResourceNotFoundError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ResourceNotFoundError";
   }
 }

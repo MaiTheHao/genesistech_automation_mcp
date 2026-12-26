@@ -13,6 +13,7 @@ import {
 import { deepMerge, isRecord } from "./merge.ts";
 import { defaultWorkspaceRoot } from "./paths.ts";
 import { validateClusterRaw, validateMergedNode, validateNodeBase } from "./validator.ts";
+import { DomainError } from "../shared/errors.ts";
 import type {
   ClusterConfig,
   ConfigServiceOptions,
@@ -226,19 +227,29 @@ export class ConfigService {
       }
       clusters.push(validated.value);
     }
-    if (errors.length > 0) throw new Error(`Config lỗi:\n${this.formatErrors(errors)}`);
+    if (errors.length > 0) {
+      throw new DomainError("CONFIG_INVALID", `Config lỗi:\n${this.formatErrors(errors)}`, {
+        details: { errors },
+      });
+    }
     return clusters;
   }
 
   listNodes(cluster?: string): ResolvedNode[] {
     const collected = this.collect(cluster);
-    if (collected.errors.length > 0) throw new Error(`Config lỗi:\n${this.formatErrors(collected.errors)}`);
+    if (collected.errors.length > 0) {
+      throw new DomainError("CONFIG_INVALID", `Config lỗi:\n${this.formatErrors(collected.errors)}`, {
+        details: { errors: collected.errors },
+      });
+    }
     return collected.nodes;
   }
 
   resolveNode(selector: string, options: { cluster?: string } = {}): ResolvedNode {
     const raw = selector.trim();
-    if (!raw) throw new Error("Thiếu node selector (dạng <node> hoặc <cluster>/<node>)");
+    if (!raw) {
+      throw new DomainError("INVALID_ARGUMENT", "Thiếu node selector (dạng <node> hoặc <cluster>/<node>)");
+    }
     let requestedCluster = options.cluster?.trim() || undefined;
     let nodeId = raw;
     const slash = raw.indexOf("/");
@@ -246,7 +257,10 @@ export class ConfigService {
       const clusterPart = raw.slice(0, slash);
       nodeId = raw.slice(slash + 1);
       if (requestedCluster && requestedCluster !== clusterPart) {
-        throw new Error(`selector "${raw}" mâu thuẫn với --cluster "${requestedCluster}"`);
+        throw new DomainError(
+          "INVALID_ARGUMENT",
+          `selector "${raw}" mâu thuẫn với cluster "${requestedCluster}"`,
+        );
       }
       requestedCluster = clusterPart;
     }
@@ -254,11 +268,22 @@ export class ConfigService {
     const matches = nodes.filter((node) => node.id === nodeId);
     if (matches.length === 1) return matches[0]!;
     if (matches.length > 1) {
-      const candidates = matches.map((node) => node.selectors.qualified).join(", ");
-      throw new Error(`node "${nodeId}" có nhiều kết quả: ${candidates}. Dùng <cluster>/<node> hoặc --cluster.`);
+      const candidates = matches.map((node) => node.selectors.qualified);
+      throw new DomainError(
+        "AMBIGUOUS_SELECTOR",
+        `node "${nodeId}" có nhiều kết quả: ${candidates.join(", ")}. Dùng <cluster>/<node> hoặc cluster.`,
+        {
+          hint: "Use <cluster>/<node> or pass cluster.",
+          details: { candidates },
+        },
+      );
     }
-    const available = nodes.map((node) => node.selectors.qualified).join(", ") || "none";
-    throw new Error(`node "${raw}" không tồn tại (cluster=${requestedCluster ?? "any"}; có: ${available})`);
+    const available = nodes.map((node) => node.selectors.qualified);
+    throw new DomainError(
+      "UNKNOWN_NODE",
+      `node "${raw}" không tồn tại (cluster=${requestedCluster ?? "any"}; có: ${available.join(", ") || "none"})`,
+      { details: { available } },
+    );
   }
 
   validate(cluster?: string): ConfigValidationResult {

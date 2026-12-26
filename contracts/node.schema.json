@@ -90,6 +90,8 @@
           "name": { "type": "string" },
           "role": { "type": "string" },
           "context": { "type": "string" },
+          "war": { "type": "string", "description": "Optional WAR path for this app (relative to repo root or absolute); used when deploying a specific app on a multi-app node." },
+          "configDir": { "type": "string", "description": "Optional remote config directory for this app (e.g. /etc/smrsiot)." },
           "logSystem": { "enum": ["log4j2", "logback", "unknown"] },
           "logLevelsSupported": { "type": "boolean" },
           "reason": { "type": "string" }

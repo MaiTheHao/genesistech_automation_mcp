@@ -269,3 +269,38 @@ test("maven build requires projectDir and config sources resolve to absolute pat
   assert.equal(bad.ok, false);
   assert.match(bad.errors.map((e) => e.message).join("\n"), /projectDir/);
 });
+
+test("apps[].war and apps[].configDir are optional per-app overrides", () => {
+  const root = fs.mkdtempSync(path.join("/tmp/opencode", "genesistech-apps-"));
+  write(root, "config/clusters/example-cluster.json", baseCluster("example-cluster"));
+  write(root, "config/nodes/example-cluster/example-node.json", localNode("example-node", {
+    apps: [
+      {
+        name: "smrsiot",
+        context: "smrsiot",
+        war: "artifacts/smrsiot.war",
+        configDir: "/etc/smrsiot",
+      },
+      {
+        name: "smrc",
+        context: "smrc",
+      },
+    ],
+  }));
+  const config = new ConfigService({ root, env: {} });
+  const result = config.validate();
+  assert.equal(result.ok, true, JSON.stringify(result.errors));
+  const resolved = config.resolveNode("example-node");
+  assert.equal(resolved.apps[0]?.war, "artifacts/smrsiot.war");
+  assert.equal(resolved.apps[0]?.configDir, "/etc/smrsiot");
+  assert.equal(resolved.apps[1]?.war, undefined);
+  assert.equal(resolved.apps[1]?.configDir, undefined);
+  const pub = config.describeNode(resolved);
+  assert.deepEqual(pub.apps[0], {
+    name: "smrsiot",
+    context: "smrsiot",
+    war: "artifacts/smrsiot.war",
+    configDir: "/etc/smrsiot",
+  });
+  assert.deepEqual(pub.apps[1], { name: "smrc", context: "smrc" });
+});

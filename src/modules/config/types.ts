@@ -51,6 +51,8 @@ export interface AppConfig {
   name: string;
   role?: string;
   context: string;
+  war?: string;
+  configDir?: string;
   logSystem?: LogEngine;
   logLevelsSupported?: boolean;
   reason?: string;

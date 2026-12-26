@@ -286,10 +286,12 @@ function validateApps(raw: unknown, where: string, errors: string[]): AppConfig[
       errors.push(`${at} phải là object`);
       continue;
     }
-    checkAllowedKeys(entry, ["name", "role", "context", "logSystem", "logLevelsSupported", "reason"], at, errors);
+    checkAllowedKeys(entry, ["name", "role", "context", "war", "configDir", "logSystem", "logLevelsSupported", "reason"], at, errors);
     const name = reqString(entry, "name", at, errors);
     const context = reqString(entry, "context", at, errors);
     const role = optString(entry, "role", at, errors);
+    const war = optString(entry, "war", at, errors);
+    const configDir = optString(entry, "configDir", at, errors);
     const reason = optString(entry, "reason", at, errors);
     let logSystem: LogEngine | undefined;
     if (entry.logSystem !== undefined) {
@@ -307,6 +309,8 @@ function validateApps(raw: unknown, where: string, errors: string[]): AppConfig[
     if (!name || !context) continue;
     const app: AppConfig = { name, context };
     if (role) app.role = role;
+    if (war) app.war = war;
+    if (configDir) app.configDir = configDir;
     if (logSystem) app.logSystem = logSystem;
     if (logLevelsSupported !== undefined) app.logLevelsSupported = logLevelsSupported;
     if (reason) app.reason = reason;

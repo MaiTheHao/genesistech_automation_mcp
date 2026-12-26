@@ -1,9 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
-import { getConfigService, type ResolvedNode } from "../config/index.ts";
+import { getConfigService, type AppConfig, type ResolvedNode } from "../config/index.ts";
 import { getTransportService } from "../transport/index.ts";
-import { runtimeService, type ProbeResult } from "../runtime/index.ts";
+import {
+  assertWritable,
+  runtimeService,
+  type ProbeResult,
+} from "../runtime/index.ts";
+import type { ProgressReporter } from "../runtime/service.ts";
 import { buildService } from "../build/index.ts";
+import { DomainError } from "../shared/errors.ts";
 
 function shQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
@@ -15,13 +21,8 @@ function timestamp(): string {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
-function assertWritable(node: ResolvedNode, allowWrite: boolean | undefined): void {
-  if (node.access === "ro" && !allowWrite) {
-    throw new Error(
-      `node "${node.id}" là readonly (access=ro). Chỉ đọc/status/logs/verify được phép; ` +
-        `thêm --allow-write nếu người dùng yêu cầu rõ ràng thao tác ghi.`,
-    );
-  }
+function assertNotAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new DomainError("CANCELLED", "Operation cancelled");
 }
 
 function primaryApp(node: ResolvedNode) {
@@ -33,8 +34,13 @@ function primaryApp(node: ResolvedNode) {
   );
 }
 
-function resolveContext(node: ResolvedNode, options: DeployOptions): string {
-  const raw = options.context ?? node.deploy.context ?? primaryApp(node)?.context ?? "ROOT";
+function resolveContext(node: ResolvedNode, options: DeployOptions, selectedApp?: AppConfig): string {
+  const raw =
+    options.context ??
+    selectedApp?.context ??
+    node.deploy.context ??
+    primaryApp(node)?.context ??
+    "ROOT";
   return raw.replace(/^\/+|\/+$/g, "") || "ROOT";
 }
 
@@ -47,6 +53,7 @@ function probesOf(node: ResolvedNode): Array<{ path: string; accept: number[] }>
 }
 
 export interface DeployOptions {
+  app?: string;
   artifact?: string;
   context?: string;
   withConfig?: boolean;
@@ -56,9 +63,13 @@ export interface DeployOptions {
   timeoutSeconds?: number;
   dryRun?: boolean;
   allowWrite?: boolean;
+  signal?: AbortSignal;
+  onProgress?: ProgressReporter;
 }
 
 export interface DeployResult {
+  app?: string;
+  elapsedSeconds?: number;
   dryRun: boolean;
   nodeId: string;
   cluster: string;
@@ -79,15 +90,47 @@ export class DeployService {
     options: DeployOptions = {},
     resolve: { cluster?: string } = {},
   ): Promise<DeployResult> {
+    const signal = options.signal;
+    assertNotAborted(signal);
     const configService = getConfigService();
     const node = configService.resolveNode(selector, resolve);
-    const context = resolveContext(node, options);
+    let selectedApp: AppConfig | undefined;
+    if (options.app !== undefined) {
+      const apps = node.apps ?? [];
+      selectedApp = apps.find(
+        (app) => app.name === options.app || app.context === options.app,
+      );
+      if (!selectedApp) {
+        const availableApps = apps.map((app) => app.name);
+        throw new DomainError(
+          "APP_NOT_FOUND",
+          `app "${options.app}" không tồn tại trên node "${node.id}" (có: ${availableApps.join(", ") || "none"})`,
+          { details: { availableApps } },
+        );
+      }
+    }
+    const emit = (
+      phase: string,
+      message: string,
+      extra: Record<string, unknown> = {},
+    ): void => {
+      options.onProgress?.({
+        phase,
+        message,
+        nodeId: node.id,
+        ...(selectedApp ? { app: selectedApp.name } : {}),
+        ...extra,
+      });
+    };
+    const context = resolveContext(node, options, selectedApp);
     const remoteWar = `${node.tomcat.webapps}/${context}.war`;
     const backupDir = node.deploy.backupDir ?? "/var/backups/genesistech-deploy";
     const stamp = timestamp();
     const artifact = options.artifact
       ? configService.resolvePath(options.artifact)
-      : node.warPath;
+      : selectedApp?.war
+        ? configService.resolvePath(selectedApp.war)
+        : node.warPath;
     const configs = options.withConfig
       ? node.deploy.config.map((entry) => ({
           source: configService.resolvePath(entry.source),
@@ -98,11 +141,19 @@ export class DeployService {
         }))
       : [];
     const lines: string[] = [];
+    const appFields = selectedApp ? { app: selectedApp.name } : {};
+    emit("resolve", `resolved node ${node.selectors.qualified}`, {
+      context,
+      artifact,
+      ...(selectedApp ? { appContext: selectedApp.context } : {}),
+    });
 
     if (options.dryRun) {
+      assertNotAborted(signal);
       lines.push(`==> Dry run deploy — ${node.id}`);
       lines.push(`contract : ${node.configPath}`);
       lines.push(`node     : ${node.selectors.qualified} (access=${node.access})`);
+      if (selectedApp) lines.push(`app      : ${selectedApp.name} (/${selectedApp.context})`);
       lines.push(`service  : ${node.tomcat.service}`);
       lines.push(`artifact : ${artifact}`);
       lines.push(`context  : /${context === "ROOT" ? "" : context} -> ${remoteWar}`);
@@ -117,6 +168,7 @@ export class DeployService {
       lines.push(`logging  : ${node.logging.engine} runtimeConfigurable=${node.logging.runtimeConfigurable}`);
       lines.push(`probes   : ${probesOf(node).map((probe) => `${probe.path} accept=${probe.accept.join("/")}`).join("; ")}`);
       return {
+        ...appFields,
         dryRun: true,
         nodeId: node.id,
         cluster: node.cluster,
@@ -129,18 +181,46 @@ export class DeployService {
       };
     }
 
-    assertWritable(node, options.allowWrite);
+    assertWritable(node, options.allowWrite, "deploy");
+    assertNotAborted(signal);
 
-    if (node.deploy.build.type === "maven" && !options.noBuild && !options.artifact) {
+    if (configs.length) {
+      for (const config of configs) {
+        if (!fs.existsSync(config.source)) {
+          throw new DomainError(
+            "CONFIG_INVALID",
+            `Thiếu file config local: ${config.source}`,
+            {
+              details: {
+                errors: [{ file: config.source, message: "thiếu file config local" }],
+                source: config.source,
+              },
+            },
+          );
+        }
+      }
+    }
+
+    if (
+      node.deploy.build.type === "maven" &&
+      !options.noBuild &&
+      !options.artifact &&
+      !selectedApp?.war
+    ) {
+      emit("build", `building ${node.id}`);
       const build = buildService.build(node, { withTests: options.withTests });
       lines.push(...build.lines);
+      assertNotAborted(signal);
     }
 
     if (!fs.existsSync(artifact)) {
-      throw new Error(
-        `Không có artifact ${artifact}. Build trước hoặc kiểm tra deploy.war/--artifact.`,
+      throw new DomainError(
+        "ARTIFACT_MISSING",
+        `Không có artifact ${artifact}. Build trước hoặc kiểm tra deploy.war.`,
+        { details: { nodeId: node.id, artifact } },
       );
     }
+    assertNotAborted(signal);
     const warBytes = fs.statSync(artifact).size;
     const transport = getTransportService().forNode(node);
 
@@ -149,21 +229,23 @@ export class DeployService {
     lines.push(`context  : /${context === "ROOT" ? "" : context} -> ${remoteWar}`);
 
     const tmpWar = `/tmp/genesistech-${context}-${stamp}-${process.pid}.war`;
+    emit("upload_war", `uploading ${artifact}`);
     transport.uploadFile(artifact, tmpWar);
+    assertNotAborted(signal);
 
     const tmpCfg = `/tmp/genesistech-config-${stamp}-${process.pid}`;
     const uploadedConfigs: Array<(typeof configs)[number] & { remoteTemp: string }> = [];
     if (configs.length) {
+      emit("upload_configs", `uploading ${configs.length} config file(s)`);
       transport.run(`rm -rf ${shQuote(tmpCfg)} && mkdir -p ${shQuote(tmpCfg)}`);
       for (const [index, config] of configs.entries()) {
-        if (!fs.existsSync(config.source)) {
-          throw new Error(`Thiếu file config local: ${config.source}`);
-        }
+        assertNotAborted(signal);
         const remoteTemp = `${tmpCfg}/${index}-${path.basename(config.source)}`;
         transport.uploadFile(config.source, remoteTemp);
         uploadedConfigs.push({ ...config, remoteTemp });
       }
     }
+    assertNotAborted(signal);
 
     const backupPaths = [remoteWar, ...configs.map((item) => item.target)];
     const configInstall = uploadedConfigs
@@ -197,14 +279,19 @@ rm -f ${shQuote(tmpWar)}
 rm -rf ${shQuote(tmpCfg)}
 echo "BACKUP=$BACKUP"
 `;
+    emit("install", `installing ${remoteWar}`);
     const result = transport.run(script, { sudo: true });
     let backupPath = `${backupDir}/${stamp}`;
     for (const line of result.stdout.split(/\r?\n/)) {
       if (line.startsWith("BACKUP=")) backupPath = line.slice("BACKUP=".length).trim();
     }
     lines.push(`backup   : ${backupPath}`);
+    assertNotAborted(signal);
 
-    const ready = await runtimeService.waitReady(node, options.timeoutSeconds ?? 180);
+    const ready = await runtimeService.waitReady(node, options.timeoutSeconds ?? 180, {
+      signal,
+      onProgress: options.onProgress,
+    });
     lines.push(
       `ready    : ${ready.elapsedSeconds}s service=${ready.active} probes=${ready.probes
         .map((probe) => `${probe.path}=${probe.code}`)
@@ -216,6 +303,8 @@ echo "BACKUP=$BACKUP"
     lines.push(`stream   : logs ${node.id} --follow`);
 
     return {
+      ...appFields,
+      elapsedSeconds: ready.elapsedSeconds,
       dryRun: false,
       nodeId: node.id,
       cluster: node.cluster,

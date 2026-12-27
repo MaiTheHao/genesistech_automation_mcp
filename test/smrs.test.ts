@@ -25,6 +25,9 @@ import {
   escapeXmlAttr,
   smrsiotService,
   smrcService,
+  smrcDbService,
+  smrcAdminService,
+  validateReadOnlySql,
 } from "../src/modules/smrs/index.ts";
 
 function write(root: string, rel: string, content: unknown): void {
@@ -603,5 +606,227 @@ test("smrc.rateLimitProbe validates input and parses status counts", async () =>
     const cmd = fake.calls.find((c) => c.command.includes("curl -s -o /dev/null"))!.command;
     assert.match(cmd, /COUNT=5/);
     assert.match(cmd, /\/api\/v1\/public\/time/);
+  });
+});
+
+test("smrc getContextConfig/setContextConfig use transport sudo without hardcoded sudo -n", async () => {
+  await withFake(async (fake, { config }) => {
+    const node = config.resolveNode("example-node");
+    fake.overrides.push({
+      match: "Catalina/localhost/ROOT.xml",
+      result: { stdout: '<Context><Parameter name="k1" value="v1" override="false"/></Context>' },
+    });
+    smrcService.getContextConfig(node);
+    await smrcService.setContextConfig(node, { set: { k1: "v2" }, noRestart: true });
+    for (const call of fake.calls) {
+      assert.equal(call.command.includes("sudo -n"), false, `unexpected sudo -n: ${call.command}`);
+      assert.equal(call.options.sudo, true, `expected sudo:true for: ${call.command}`);
+    }
+  });
+});
+
+test("smrcDb rejects non-readonly SQL and multi-statement queries", async () => {
+  await withFake(async (fake, { config }) => {
+    const node = config.resolveNode("example-node");
+    assert.equal(validateReadOnlySql("  SELECT 1; "), "SELECT 1");
+    for (const bad of [
+      "DELETE FROM rooms",
+      "UPDATE rooms SET code='X'",
+      "DROP TABLE rooms",
+      "SELECT 1; DROP TABLE rooms",
+      "SELECT * FROM rooms -- comment",
+      "SELECT * FROM rooms INTO OUTFILE '/tmp/a'",
+    ]) {
+      assert.throws(
+        () => smrcDbService.query(node, { sql: bad }),
+        (e: unknown) => e instanceof DomainError && e.code === "INVALID_ARGUMENT",
+        `expected reject for: ${bad}`,
+      );
+    }
+    assert.equal(fake.calls.length, 0);
+  });
+});
+
+test("smrcDb resolves credentials from context.xml with fallback and never leaks password", async () => {
+  await withFake(async (fake, { config }) => {
+    const node = config.resolveNode("example-node");
+    fake.overrides.push({
+      match: "__CRED_SOURCE__",
+      result: {
+        stdout: [
+          "__CRED_SOURCE__:context_xml:/etc/tomcat10/context.xml",
+          "gateway_id\tnatural_id\tcurrent_value\tupdated_at",
+          "gw-1\tTEMP-01\t26.64\t2026-12-26 10:00:00",
+          "gw-1\tHUM-01\t47.7\t2026-12-26 10:00:00",
+        ].join("\n"),
+      },
+    });
+    const q = smrcDbService.query(node, { sql: "SELECT natural_id, current_value, updated_at FROM hardware_configs" });
+    assert.equal(q.ok, true);
+    assert.equal(q.credentialSource, "context_xml:/etc/tomcat10/context.xml");
+    assert.equal(q.rowCount, 2);
+    assert.equal(q.rows[0]?.natural_id, "TEMP-01");
+    assert.equal(fake.calls[0]?.options.sudo, true);
+    assert.equal(fake.calls[0]?.command.includes("sudo -n"), false);
+    assert.match(fake.calls[0]?.command ?? "", /MYSQL_PWD=/);
+
+    const metrics = smrcDbService.getTelemetryMetrics(node, { gatewayId: "gw-1" });
+    assert.equal(metrics.count, 2);
+    assert.equal(metrics.metrics[0]?.gatewayId, "gw-1");
+    assert.equal(metrics.metrics[0]?.naturalId, "TEMP-01");
+    assert.equal(metrics.metrics[0]?.currentValue, "26.64");
+    assert.equal(metrics.metrics[0]?.extra.gateway_id, undefined);
+  });
+});
+
+test("smrcAdmin enforces ro guard and dryRun across upsertRoom, deleteHardwareConfigs, triggerSetup, triggerTelemetry", async () => {
+  await withFake(async (fake, { config }) => {
+    const ro = config.resolveNode("example-ro");
+    const rw = config.resolveNode("example-node");
+
+    assert.throws(
+      () => smrcAdminService.upsertRoom(ro, { roomCode: "R101", payload: { name: "Lab" } }),
+      (e: unknown) => e instanceof DomainError && e.code === "READONLY_NODE",
+    );
+    assert.throws(
+      () => smrcAdminService.deleteHardwareConfigs(ro, { gatewayId: "gw-1" }),
+      (e: unknown) => e instanceof DomainError && e.code === "READONLY_NODE",
+    );
+    assert.throws(
+      () => smrcAdminService.triggerSetup(ro, { gatewayId: "gw-1" }),
+      (e: unknown) => e instanceof DomainError && e.code === "READONLY_NODE",
+    );
+    assert.throws(
+      () => smrcAdminService.triggerTelemetry(ro, { gatewayId: "gw-1" }),
+      (e: unknown) => e instanceof DomainError && e.code === "READONLY_NODE",
+    );
+    assert.equal(fake.calls.length, 0);
+
+    const d1 = smrcAdminService.upsertRoom(ro, { roomCode: "R101", payload: { name: "Lab" }, dryRun: true });
+    const d2 = smrcAdminService.deleteHardwareConfigs(ro, { gatewayId: "gw-1", dryRun: true });
+    const d3 = smrcAdminService.triggerSetup(ro, { gatewayId: "gw-1", dryRun: true });
+    const d4 = smrcAdminService.triggerTelemetry(ro, { gatewayId: "gw-1", dryRun: true });
+    assert.equal(d1.dryRun, true);
+    assert.equal(d2.dryRun, true);
+    assert.equal(d3.dryRun, true);
+    assert.equal(d4.dryRun, true);
+    assert.match(d4.url, /\/api\/v1\/telemetries\/gateway\/gw-1$/);
+    assert.equal(fake.calls.length, 0);
+
+    fake.overrides.push({
+      match: "__HTTP_STATUS__",
+      result: { stdout: '__HTTP_STATUS__:200\n{"status":"ok"}\n' },
+    });
+    const live = smrcAdminService.triggerTelemetry(rw, { gatewayId: "gw-1" });
+    assert.equal(live.ok, true);
+    assert.equal(live.httpStatus, 200);
+    assert.equal(fake.calls.length, 1);
+  });
+});
+
+test("smrcDb missing credentials returns CONFIG_ERROR with candidates hint", async () => {
+  await withFake(async (fake, { config }) => {
+    const node = config.resolveNode("example-node");
+    fake.overrides.push({
+      match: "__CRED_SOURCE__",
+      result: { stdout: "__DB_ERROR__:MISSING_DB_CREDENTIALS\n" },
+    });
+    assert.throws(
+      () => smrcDbService.query(node, { sql: "SELECT 1" }),
+      (e: unknown) =>
+        e instanceof DomainError &&
+        e.code === "CONFIG_ERROR" &&
+        /jdbcUrl/.test(e.hint ?? "") &&
+        Array.isArray((e.details as { candidates?: unknown } | undefined)?.candidates),
+    );
+    assert.match(fake.calls[0]?.command ?? "", /jdbcUrl\|url/);
+  });
+});
+
+test("smrc telemetry_status bounds recentLines, omits invalid lastRunAt and truncates by maxChars", async () => {
+  await withFake(async (fake, { config }) => {
+    const node = config.resolveNode("example-node");
+    const noise = "[job:GLOBAL_TELEMETRY_COLLECTION_JOB] [HumidityMetricServiceImpl] no timestamp";
+    const log = [
+      ...Array.from({ length: 80 }, (_, i) => `${noise} line-${i} ${"x".repeat(40)}`),
+    ].join("\n");
+    fake.overrides.push({ match: "tail -n 1500", result: { stdout: log } });
+    const res = smrcService.getTelemetryStatus(node);
+    assert.equal(res.lastRunAt, undefined);
+    assert.equal(res.recentLines.length, 50);
+    assert.equal(res.truncated, true);
+    assert.equal(res.recentLines[res.recentLines.length - 1]?.includes("line-79"), true);
+
+    const tight = smrcService.getTelemetryStatus(node, { maxChars: 300 });
+    assert.equal(tight.recentLines.join("\n").length <= 300, true);
+    assert.equal(tight.truncated, true);
+  });
+});
+
+test("smrc context_config falls back to context.xml when ROOT.xml is absent", async () => {
+  await withFake(async (fake, { config }) => {
+    const node = config.resolveNode("example-node");
+    const xml = '<Context><Parameter name="appMode" value="prod"/></Context>';
+    fake.overrides.push({
+      match: "Catalina/localhost/ROOT.xml",
+      result: {
+        stdout: `__CONTEXT_PATH__:/etc/tomcat10/context.xml\n${xml}`,
+      },
+    });
+    const res = smrcService.getContextConfig(node, { context: "ROOT" });
+    assert.equal(res.path, "/etc/tomcat10/context.xml");
+    assert.equal(res.params[0]?.name, "appMode");
+    assert.match(fake.calls[0]?.command ?? "", /\/etc\/tomcat10\/context\.xml/);
+
+    fake.overrides.push({
+      match: "Catalina/localhost/ROOT.xml",
+      result: { stdout: "__CONTEXT_MISSING__\n" },
+    });
+    assert.throws(
+      () => smrcService.getContextConfig(node, { context: "ROOT" }),
+      (e: unknown) => e instanceof DomainError && e.code === "TRANSPORT_ERROR" && /context\.xml/.test(e.message),
+    );
+  });
+});
+
+test("smrcAdmin handles 401 with AUTH_ERROR hint and auto-signs in with env credentials", async () => {
+  await withFake(async (fake, { config, root }) => {
+    const node = config.resolveNode("example-node");
+    fake.overrides.push({
+      match: "__HTTP_STATUS__",
+      result: { stdout: "__HTTP_STATUS__:401\nAuthentication required to access this resource\n" },
+    });
+    assert.throws(
+      () => smrcAdminService.listRooms(node),
+      (e: unknown) =>
+        e instanceof DomainError &&
+        e.code === "AUTH_ERROR" &&
+        /SMRC_API_TOKEN/.test(e.hint ?? "") &&
+        (e.details as { authSource?: string } | undefined)?.authSource === "none",
+    );
+
+    const prevConfig = getConfigService();
+    setConfigService(
+      new ConfigService({ root, env: { SMRC_API_USER: "admin", SMRC_API_PASSWORD: "secret-pw" } }),
+    );
+    try {
+      fake.overrides.push({
+        match: "__HTTP_STATUS__",
+        result: (cmd) =>
+          cmd.includes("/auth/signin")
+            ? { stdout: '__HTTP_STATUS__:200\n{"status":200,"data":{"token":"tok-123","type":"Bearer"}}\n' }
+            : { stdout: '__HTTP_STATUS__:200\n{"status":200,"data":[]}\n' },
+      });
+      const before = fake.calls.length;
+      const ok = smrcAdminService.listRooms(node);
+      assert.equal(ok.ok, true);
+      assert.equal(ok.httpStatus, 200);
+      assert.equal(fake.calls.length, before + 2);
+      assert.match(fake.calls[before]?.command ?? "", /\/auth\/signin/);
+      assert.match(fake.calls[before + 1]?.command ?? "", /tok-123/);
+      assert.equal(JSON.stringify(ok).includes("secret-pw"), false);
+    } finally {
+      setConfigService(prevConfig);
+    }
   });
 });

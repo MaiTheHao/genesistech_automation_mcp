@@ -61,7 +61,7 @@ npm run genesistech -- verify <selector> --json
 
 ### `status`
 
-Xem trạng thái hiện tại của node (service Tomcat chạy/kết thúc, log level hiện tại).
+Xem trạng thái hiện tại của node theo 3 tầng: `ssh` (kết nối + latency), `service` (`systemctl is-active`) và `probes` (HTTP loopback kèm lý do lỗi).
 
 ```bash
 npm run genesistech -- status <selector> --json
@@ -103,11 +103,28 @@ npm run genesistech -- logs <selector> --lines 120 [--grep ERROR] [--follow] [--
 
 Các cờ:
 - `--lines N`: số dòng log lấy (mặc định 120).
-- `--grep PATTERN`: lọc dòng chứa PATTERN (chỉ hiển thị, không ảnh hưởng đến luồng).
+- `--grep PATTERN`: lọc dòng chứa PATTERN (hỗ trợ đa file).
+- `--since <time>`: lọc theo mốc thời gian (ISO timestamp hoặc `journalctl --since`).
+- `--context-lines N`: số dòng ngữ cảnh quanh dòng khớp (`grep -C N`, `0..20`).
+- `--ignore-case`: không phân biệt hoa thường.
+- `--trace-id <id>` / `--ip <addr>`: lọc theo traceId hoặc địa chỉ IP.
+- `--preset smrsiot_telemetry|smrc_telemetry`: preset lọc log telemetry.
 - `--follow`: theo dõi log theo dạng tail -f (chuẩn stdout/stderr).
 - `--fetch ./logs`: fetch file log từ node về local (dùng với node SSH).
 - `--journal N`: đọc journalctl N dòng (nếu log engine dùng systemd journal).
-- `--file a.log,b.log`: liệt kê file log tách (catalina.out, catalina.{date}.log...).
+- `--file a.log,b.log`: liệt kê file log tách (hỗ trợ cả thư mục yêu cầu sudo).
+
+### `smrsiot` / `smrc` / `smrc-db` / `smrc-admin` / `app-config` / `reconfigure-gateway`
+
+```bash
+npm run genesistech -- smrsiot <selector> --action telemetry|devices|config|diag_w1|diag_i2c|preflight
+npm run genesistech -- smrc <selector> --action telemetry_status|context_config|rate_limit_probe
+npm run genesistech -- smrc-db <selector> --action query --sql "SELECT 1" --limit 50
+npm run genesistech -- smrc-db <selector> --action telemetry_metrics --gateway-id <gw>
+npm run genesistech -- smrc-admin <selector> --action list_rooms|upsert_room|list_hardware_configs|delete_hardware_configs|trigger_setup|trigger_telemetry [--dry-run] [--allow-write]
+npm run genesistech -- app-config <selector> --action pull_smrsiot|push_smrsiot|set_smrc_context [--files config.properties,setup.json] [--dry-run] [--allow-write]
+npm run genesistech -- reconfigure-gateway <gateway> --smrc-node <smrc> [--dry-run] [--allow-write]
+```
 
 ### `log-levels`
 

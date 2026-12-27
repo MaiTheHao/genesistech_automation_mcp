@@ -50,3 +50,39 @@ export type {
   RateLimitProbeOptions,
   RateLimitProbeResult,
 } from "./smrc.ts";
+
+export {
+  SmrsiotPreflightService,
+  smrsiotPreflightService,
+} from "./preflight.ts";
+export type {
+  PreflightIssue,
+  PreflightOptions,
+  PreflightResult,
+} from "./preflight.ts";
+
+export {
+  SmrcDbService,
+  smrcDbService,
+  validateReadOnlySql,
+} from "./smrc-db.ts";
+export type {
+  DbQueryOptions,
+  DbQueryResult,
+  TelemetryMetricsOptions,
+  TelemetryMetricRow,
+  TelemetryMetricsResult,
+} from "./smrc-db.ts";
+
+export {
+  SmrcAdminService,
+  smrcAdminService,
+} from "./smrc-admin.ts";
+export type {
+  SmrcApiResult,
+  UpsertRoomOptions,
+  HardwareConfigFilter,
+  DeleteHardwareConfigsOptions,
+  TriggerSetupOptions,
+  TriggerTelemetryOptions,
+} from "./smrc-admin.ts";

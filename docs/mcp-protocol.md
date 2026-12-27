@@ -48,30 +48,38 @@ Khi `initialize` được gọi, server trả về:
 }
 ```
 
-## 11 Tools (bảng đầy đủ)
+## 14 Tools (bảng đầy đủ)
 
-Tổng cộng 10 tools (7 read-only + 4 mutating). Tên tool trong `tools/list` trả ra.
+Tổng cộng 14 tools (8 read-only + 6 mutating). Các alias v2 deprecated đã được lược bỏ.
 
-### 7 Read-only tools
+### 8 Read-only tools
 
 | Tool | Mô tả | Quyền |
 | --- | --- | --- |
-| `inventory` | Liệt kê inventory (cluster/node info đã redact secret) | Không cần `--allow-write` |
-| `validate` | Validate config toàn bộ cluster/node theo schema | Không cần `--allow-write` |
-| `health` | Kiểm tra health node: service, dirs, log engine, probe | Không cần `--allow-write` |
-| `logs` | Lấy log tail từ node | Không cần `--allow-write` |
-| `get_log_levels` | Đọc log level hiện tại của app/node | Không cần `--allow-write` |
-| `smrsiot` | Lấy trạng thái SMRSIOT (tình trạng hệ thống nội bộ) | Không cần `--allow-write` |
-| `smrc` | Lấy trạng thái SMRC (thông tin controller) | Không cần `--allow-write` |
+| `inventory` | Liệt kê inventory (cluster/node info đã redact secret) | Read-only |
+| `validate` | Validate config toàn bộ cluster/node theo schema | Read-only |
+| `health` | Kiểm tra health node 3 tầng (`ssh`, `service`, `probes`) hoặc `verify` | Read-only |
+| `logs` | Lấy log tail/journal (hỗ trợ `since`, `context`, `ignore_case`, `trace_id`, `ip`, `preset`) | Read-only |
+| `get_log_levels` | Đọc log level hiện tại của app/node | Read-only |
+| `smrsiot` | Kiểm tra SMRSIOT: `telemetry`, `devices`, `config`, `diag_w1`, `diag_i2c`, `preflight` | Read-only |
+| `smrc` | Kiểm tra SMRC: `telemetry_status`, `context_config`, `rate_limit_probe` | Read-only |
+| `smrc_db` | Truy vấn DB SMRC read-only secret-safe (`query`, `telemetry_metrics`) | Read-only |
 
-### 4 Mutating tools
+### 6 Mutating tools
 
-| Tool | Mô tả | Cờ cần thiết |
+| Tool | Mô tả | Guard |
 | --- | --- | --- |
-| `service` | Start/stop/restart Tomcat service trên node | `--allow-write` |
-| `deploy` | Deploy WAR lên node (backup cũ, stop, install, start) | `--allow-write` (hoặc `--dry-run` để xem kế hoạch) |
-| `set_log_levels` | Đặt log level cho app/node | `--allow-write` |
-| `app_config` | Pull/push file config lên/xuống node | `--allow-write` |
+| `service` | Start/stop/restart Tomcat service trên node (có progress) | `dry_run`, `allow_write` (node `ro`) |
+| `deploy` | Deploy WAR lên node (backup cũ, stop, install, start) | `dry_run`, `allow_write` (node `ro`) |
+| `set_log_levels` | Đặt log level cho app/node | `dry_run`, `allow_write` (node `ro`) |
+| `app_config` | Pull/push file config SMRSIOT hoặc cập nhật SMRC context XML | `dry_run`, `allow_write` (node `ro`) |
+| `smrc_admin` | Nghiệp vụ HTTP API SMRC (`list_rooms`, `upsert_room`, `list_hardware_configs`, `delete_hardware_configs`, `trigger_setup`, `trigger_telemetry`) | `dry_run`, `allow_write` (node `ro`) |
+| `reconfigure_gateway` | Workflow 6 bước: preflight, backup/push, restart, xóa hardware-configs, setup, verify telemetry | `dry_run`, `allow_write` (node `ro`) |
+
+Ghi chú tích hợp SMRC:
+- `smrc_db` đọc credential từ `<Resource>` trong `context.xml` (hỗ trợ `jdbcUrl=`/`url=`, quote đơn/kép), thử `tomcat.contextXmlPath`/`<configDir>/context.xml` rồi `Catalina/localhost/ROOT.xml`, cuối cùng fallback env `SMRC_DB_*` (hoặc `node.smrc.db*Env`). Thiếu credential trả `CONFIG_ERROR`.
+- `smrc_admin` xác thực theo thứ tự: tham số `token` → `node.smrc.apiTokenEnv` (mặc định `SMRC_API_TOKEN`) → tự đăng nhập `/auth/signin` bằng `apiUserEnv`/`apiPasswordEnv` (mặc định `SMRC_API_USER`/`SMRC_API_PASSWORD`). HTTP 401/403 trả `AUTH_ERROR` kèm hint; HTTP 0 được retry ngắn rồi trả `TRANSPORT_ERROR`.
+- `smrc` `context_config` fallback sang `/etc/tomcat10/context.xml` khi `ROOT.xml` không tồn tại; `telemetry_status` giới hạn `recentLines` (mặc định tối đa 50 dòng / 12000 ký tự, có `max_lines`, `max_chars`) và chỉ trả `lastRunAt` khi parse được timestamp hợp lệ.
 
 ### Tool annotations
 
@@ -103,6 +111,7 @@ MCP prompts có thể được client request qua `progress` hoặc `session/upd
 | `triage-node` | Điagnostics nhanh khi node có vấn đề (kết hợp `health` + `logs`) |
 | `adjust-log-levels` | Yêu cầu set log level với preset (dev/staging/prod) |
 | `diagnose-smrsiot` | Chạy diagnose hệ thống SMRSIOT (kết hợp `inventory` + `health` + `logs`) |
+| `reconfigure-gateway` | Quy trình cấu hình lại gateway an toàn (preflight + `reconfigure_gateway` dry-run -> apply) |
 
 Prompt chỉ hoạt động khi client đã gửi `initialize` với phiên bản hỗ trợ (`2025-03-26` hoặc `2025-06-18`) và client明确 opt-in.
 

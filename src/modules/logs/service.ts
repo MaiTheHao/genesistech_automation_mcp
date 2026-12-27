@@ -35,6 +35,67 @@ export interface LogsOptions {
   journal?: number;
   file?: string;
   preset?: LogsPreset;
+  since?: string;
+  context?: number;
+  ignoreCase?: boolean;
+  traceId?: string;
+  ip?: string;
+}
+
+export type JournalFilterOptions = Pick<
+  LogsOptions,
+  "grep" | "since" | "context" | "ignoreCase" | "traceId" | "ip"
+>;
+
+function validateContext(value: number | undefined): number {
+  if (value === undefined) return 0;
+  if (!Number.isInteger(value) || value < 0 || value > 20) {
+    throw new DomainError(
+      "INVALID_ARGUMENT",
+      `context phải là số nguyên trong [0, 20], nhận: ${String(value)}`,
+    );
+  }
+  return value;
+}
+
+function validateSafeFilter(value: string | undefined, name: string): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (/[\r\n\0]/.test(trimmed)) {
+    throw new DomainError("INVALID_ARGUMENT", `${name} chứa ký tự điều khiển không hợp lệ`);
+  }
+  return trimmed;
+}
+
+function buildFilterPipeline(options: JournalFilterOptions): string[] {
+  const context = validateContext(options.context);
+  const grep = validateSafeFilter(options.grep, "grep");
+  const traceId = validateSafeFilter(options.traceId, "traceId");
+  const ip = validateSafeFilter(options.ip, "ip");
+  const icFlag = options.ignoreCase ? " -i" : "";
+  const stages: Array<{ cmd: string }> = [];
+  if (grep) stages.push({ cmd: `grep -E${icFlag}` + "__CTX__" + ` -- ${shQuote(grep)}` });
+  if (traceId) stages.push({ cmd: `grep -F${icFlag}` + "__CTX__" + ` -- ${shQuote(traceId)}` });
+  if (ip) stages.push({ cmd: `grep -F` + "__CTX__" + ` -- ${shQuote(ip)}` });
+  return stages.map((stage, index) => {
+    const isLast = index === stages.length - 1;
+    const ctxFlag = isLast && context > 0 ? ` -C ${context}` : "";
+    return stage.cmd.replace("__CTX__", ctxFlag);
+  });
+}
+
+function buildSinceAwk(since: string): string {
+  const normalized = since.replace("T", " ");
+  const program = [
+    "BEGIN { keep = 0 }",
+    "/^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}:[0-9]{2}/ {",
+    "  ts = substr($0, 1, 19); gsub(/T/, \" \", ts);",
+    "  keep = (ts >= since);",
+    "}",
+    "keep { print }",
+  ].join(" ");
+  return `awk -v since=${shQuote(normalized)} ${shQuote(program)}`;
 }
 
 const DEFAULT_LOG_FILES = [
@@ -84,7 +145,7 @@ export class LogsService {
     }
     if (candidates.length === 0) return [];
     const script = `for f in ${candidates.map(shQuote).join(" ")}; do [ -f "$f" ] && echo "$f"; done`;
-    const result = transport.run(script, { check: false });
+    const result = transport.run(script, { check: false, sudo: true });
     const files = result.stdout
       .split(/\r?\n/)
       .map((line) => line.trim())
@@ -92,7 +153,7 @@ export class LogsService {
     if (files.length === 0) {
       const fallback = transport.run(
         `latest=$(ls -t ${shQuote(node.tomcat.logsDir)}/catalina.*.log 2>/dev/null | grep -v '\\.gz$' | head -n 1 || true); [ -n "$latest" ] && echo "$latest" || true`,
-        { check: false },
+        { check: false, sudo: true },
       );
       const latest = fallback.stdout.trim();
       if (latest) files.push(latest);
@@ -102,35 +163,43 @@ export class LogsService {
 
   read(node: ResolvedNode, options: LogsOptions = {}): { text: string; files: string[] } {
     const n = assertCount(options.lines ?? 120, "lines");
+    const since = validateSafeFilter(options.since, "since");
+    const filterStages = buildFilterPipeline(options);
     const files = this.resolveFiles(node, options);
     if (files.length === 0) {
       throw missingLogFiles(node);
     }
     const quoted = files.map(shQuote).join(" ");
     const transport = getTransportService().forNode(node);
-    if (options.grep) {
-      const script = `for f in ${quoted}; do
-  [ -f "$f" ] || continue
-  echo "==> $f <=="
-  tail -n ${n} "$f" | grep -E -- ${shQuote(options.grep)} || true
-done`;
-      const result = transport.run(script, { sudo: true });
-      return { text: result.stdout, files };
-    }
+    const pipeParts: string[] = [`tail -n ${n} "$f"`];
+    if (since) pipeParts.push(buildSinceAwk(since));
+    pipeParts.push(...filterStages);
+    const pipeline =
+      filterStages.length > 0 ? `${pipeParts.join(" | ")} || true` : pipeParts.join(" | ");
     const script = `for f in ${quoted}; do
   [ -f "$f" ] || continue
   echo "==> $f <=="
-  tail -n ${n} "$f"
+  ${pipeline}
 done`;
     const result = transport.run(script, { sudo: true });
     return { text: result.stdout, files };
   }
 
-  journal(node: ResolvedNode, lines: number, grep?: string): { text: string } {
+  journal(
+    node: ResolvedNode,
+    lines: number,
+    grepOrOptions?: string | JournalFilterOptions,
+  ): { text: string } {
     const n = assertCount(lines, "lines");
+    const filterOptions: JournalFilterOptions =
+      typeof grepOrOptions === "string" ? { grep: grepOrOptions } : (grepOrOptions ?? {});
+    const since = validateSafeFilter(filterOptions.since, "since");
+    const filterStages = buildFilterPipeline(filterOptions);
     const transport = getTransportService().forNode(node);
-    const base = `journalctl -u ${shQuote(node.tomcat.service)} -n ${n} --no-pager`;
-    const command = grep ? `${base} | grep -E -- ${shQuote(grep)} || true` : base;
+    const sinceFlag = since ? ` --since ${shQuote(since)}` : "";
+    const base = `journalctl -u ${shQuote(node.tomcat.service)} -n ${n}${sinceFlag} --no-pager`;
+    const command =
+      filterStages.length > 0 ? `${base} | ${filterStages.join(" | ")} || true` : base;
     const result = transport.run(command, { sudo: true });
     return { text: result.stdout };
   }
@@ -145,7 +214,10 @@ done`;
       case "smrsiot_telemetry": {
         const lines = options.journal ?? options.lines ?? 120;
         const grep = options.grep ?? SMSRIOT_TELEMETRY_GREP;
-        return this.journal(node, lines, grep);
+        return this.journal(node, lines, {
+          ...options,
+          grep,
+        });
       }
       case "smrc_telemetry": {
         const grep = options.grep ?? SMRC_TELEMETRY_GREP;

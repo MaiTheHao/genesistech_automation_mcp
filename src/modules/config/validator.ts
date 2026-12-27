@@ -11,6 +11,7 @@ import type {
   LoggingConfig,
   NodeConfig,
   ProbeConfig,
+  SmrcIntegrationConfig,
   TomcatConfig,
 } from "./types.ts";
 
@@ -33,6 +34,7 @@ const NODE_KEYS = [
   "deploy",
   "logging",
   "probes",
+  "smrc",
   "metadata",
 ] as const;
 
@@ -248,7 +250,20 @@ function validateTomcat(raw: unknown, where: string, errors: string[]): TomcatCo
   }
   checkAllowedKeys(
     raw,
-    ["service", "catalinaHome", "catalinaBase", "webapps", "configDir", "logsDir", "httpPort", "user", "group", "sudoMode"],
+    [
+      "service",
+      "catalinaHome",
+      "catalinaBase",
+      "webapps",
+      "configDir",
+      "contextXmlPath",
+      "contextConfigDir",
+      "logsDir",
+      "httpPort",
+      "user",
+      "group",
+      "sudoMode",
+    ],
     where,
     errors,
   );
@@ -257,6 +272,8 @@ function validateTomcat(raw: unknown, where: string, errors: string[]): TomcatCo
   const catalinaBase = reqString(raw, "catalinaBase", where, errors);
   const webapps = reqString(raw, "webapps", where, errors);
   const configDir = reqString(raw, "configDir", where, errors);
+  const contextXmlPath = optString(raw, "contextXmlPath", where, errors);
+  const contextConfigDir = optString(raw, "contextConfigDir", where, errors);
   const logsDir = reqString(raw, "logsDir", where, errors);
   const httpPort = reqInt(raw, "httpPort", where, errors, 1, 65535);
   const user = optString(raw, "user", where, errors) ?? "tomcat";
@@ -270,7 +287,10 @@ function validateTomcat(raw: unknown, where: string, errors: string[]): TomcatCo
   if (!service || !catalinaHome || !catalinaBase || !webapps || !configDir || !logsDir || httpPort === undefined) {
     return undefined;
   }
-  return { service, catalinaHome, catalinaBase, webapps, configDir, logsDir, httpPort, user, group, sudoMode };
+  const out: TomcatConfig = { service, catalinaHome, catalinaBase, webapps, configDir, logsDir, httpPort, user, group, sudoMode };
+  if (contextXmlPath) out.contextXmlPath = contextXmlPath;
+  if (contextConfigDir) out.contextConfigDir = contextConfigDir;
+  return out;
 }
 
 function validateApps(raw: unknown, where: string, errors: string[]): AppConfig[] {
@@ -469,6 +489,32 @@ function validateProbes(raw: unknown, where: string, errors: string[]): ProbeCon
   return probes;
 }
 
+function validateSmrc(raw: unknown, where: string, errors: string[]): SmrcIntegrationConfig | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!isRecord(raw)) {
+    errors.push(`${where}.smrc phải là object`);
+    return undefined;
+  }
+  const allowed = [
+    "dbHostEnv",
+    "dbPortEnv",
+    "dbNameEnv",
+    "dbUserEnv",
+    "dbPasswordEnv",
+    "apiBasePath",
+    "apiUserEnv",
+    "apiPasswordEnv",
+    "apiTokenEnv",
+  ] as const;
+  checkAllowedKeys(raw, allowed, `${where}.smrc`, errors);
+  const out: SmrcIntegrationConfig = {};
+  for (const key of allowed) {
+    const val = optString(raw, key, `${where}.smrc`, errors);
+    if (val) out[key] = val;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export function validateClusterRaw(raw: unknown, file: string, expectedId: string): Validated<ClusterConfig> {
   return validateCluster(raw, file, expectedId);
 }
@@ -506,6 +552,7 @@ export function validateMergedNode(raw: unknown, file: string): Validated<NodeCo
   const deploy = validateDeploy(raw.deploy, "", errors);
   const logging = validateLogging(raw.logging, "", errors);
   const probes = validateProbes(raw.probes, "", errors);
+  const smrc = validateSmrc(raw.smrc, "", errors);
   let metadata: Record<string, unknown> | undefined;
   if (raw.metadata !== undefined) {
     if (isRecord(raw.metadata)) metadata = raw.metadata;
@@ -538,6 +585,7 @@ export function validateMergedNode(raw: unknown, file: string): Validated<NodeCo
     probes,
   };
   if (description) value.description = description;
+  if (smrc) value.smrc = smrc;
   if (metadata) value.metadata = metadata;
   return { value, errors };
 }

@@ -15,6 +15,14 @@ import { verifyService } from "./modules/verify/index.ts";
 import { deployService } from "./modules/deploy/index.ts";
 import { logsService, type LogsOptions } from "./modules/logs/index.ts";
 import { logLevelsService } from "./modules/loglevels/index.ts";
+import {
+  smrsiotService,
+  smrsiotPreflightService,
+  smrcService,
+  smrcDbService,
+  smrcAdminService,
+} from "./modules/smrs/index.ts";
+import { reconfigureGatewayService } from "./modules/smrs/workflow.ts";
 
 interface CheckView {
   name: string;
@@ -26,12 +34,15 @@ interface ProbeView {
   path: string;
   code: number;
   accepted: boolean;
+  reason?: string;
 }
 
 interface StatusView {
   active: string;
   probes: ProbeView[];
   ok: boolean;
+  ssh?: { ok: boolean; latencyMs: number; error?: string };
+  service?: { ok: boolean; active: string; error?: string };
 }
 
 function writeOut(text: string): void {
@@ -215,6 +226,10 @@ async function cmdService(parsed: ParsedArgs, action: "start" | "stop" | "restar
   const result = await runtimeService.controlService(node, action, {
     timeoutSeconds: options.timeout,
     allowWrite: options.allowWrite,
+    onProgress: (ev) => {
+      const elapsed = ev.elapsedSeconds !== undefined ? ` (${ev.elapsedSeconds.toFixed(1)}s)` : "";
+      writeErr(`  [progress:${ev.phase}] ${ev.message}${elapsed}\n`);
+    },
   });
   writeOut(
     render.renderServiceResult(pub, {
@@ -242,6 +257,9 @@ async function cmdDeploy(parsed: ParsedArgs): Promise<number> {
       timeoutSeconds: options.timeout,
       dryRun: options.dryRun,
       allowWrite: options.allowWrite,
+      onProgress: (ev) => {
+        writeErr(`  [progress:${ev.phase}] ${ev.message}\n`);
+      },
     },
     options.cluster ? { cluster: options.cluster } : {},
   );
@@ -291,6 +309,12 @@ async function cmdLogs(parsed: ParsedArgs): Promise<number> {
   if (options.lines !== undefined) logOptions.lines = options.lines;
   if (options.grep !== undefined) logOptions.grep = options.grep;
   if (options.file !== undefined) logOptions.file = options.file;
+  if (options.since !== undefined) logOptions.since = options.since;
+  if (options.contextLines !== undefined) logOptions.context = options.contextLines;
+  if (options.ignoreCase !== undefined) logOptions.ignoreCase = options.ignoreCase;
+  if (options.traceId !== undefined) logOptions.traceId = options.traceId;
+  if (options.ip !== undefined) logOptions.ip = options.ip;
+  if (options.preset !== undefined) logOptions.preset = options.preset as NonNullable<LogsOptions["preset"]>;
 
   if (options.fetch !== undefined) {
     const targetDir = path.resolve(process.cwd(), options.fetch);
@@ -308,8 +332,16 @@ async function cmdLogs(parsed: ParsedArgs): Promise<number> {
     writeOut(header);
     return await streamFollow(child);
   }
+  if (options.preset !== undefined) {
+    const result = logsService.readPreset(node, {
+      ...logOptions,
+      ...(options.journal !== undefined ? { journal: options.journal } : {}),
+    });
+    writeText(result.text);
+    return 0;
+  }
   if (options.journal !== undefined) {
-    const result = logsService.journal(node, options.journal);
+    const result = logsService.journal(node, options.journal, logOptions);
     writeText(result.text);
     return 0;
   }
@@ -339,6 +371,273 @@ async function cmdLogLevels(parsed: ParsedArgs): Promise<number> {
   });
   writeOut(render.renderApplyLogLevels(result));
   return 0;
+}
+
+function parseSetMap(entries: string[] | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const raw of entries ?? []) {
+    const eq = raw.indexOf("=");
+    if (eq <= 0) throw new Error(`--set cần định dạng KEY=VALUE, nhận: ${raw}`);
+    out[raw.slice(0, eq)] = raw.slice(eq + 1);
+  }
+  return out;
+}
+
+function parseJsonData(raw: string | undefined): Record<string, unknown> | undefined {
+  if (!raw) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new Error(`--data không phải JSON hợp lệ: ${errorMessage(err)}`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("--data phải là JSON object");
+  }
+  return parsed as Record<string, unknown>;
+}
+
+function cmdSmrsiot(parsed: ParsedArgs): number {
+  const config = getConfigService();
+  const selector = requireSelector(parsed);
+  const options = parsed.options;
+  const node = config.resolveNode(selector, options.cluster ? { cluster: options.cluster } : {});
+  const action = options.action;
+  if (!action) throw new Error("Thiếu --action cho lệnh smrsiot (telemetry|devices|config|diag_w1|diag_i2c|preflight)");
+  let result: unknown;
+  switch (action) {
+    case "telemetry":
+      result = smrsiotService.getTelemetry(node, options.context ? { context: options.context } : {});
+      break;
+    case "devices":
+      result = smrsiotService.getDevices(node, options.naturalId ? { naturalId: options.naturalId } : {});
+      break;
+    case "config":
+      result = smrsiotService.getConfig(node, options.files ? { files: options.files } : {});
+      break;
+    case "diag_w1":
+      result = smrsiotService.diagW1(node);
+      break;
+    case "diag_i2c":
+      result = smrsiotService.diagI2c(node, options.bus !== undefined ? { bus: options.bus } : {});
+      break;
+    case "preflight": {
+      let knownRoomCodes: string[] | undefined;
+      if (options.smrcNode) {
+        const smrcNode = config.resolveNode(options.smrcNode, options.cluster ? { cluster: options.cluster } : {});
+        const rq = smrcDbService.query(smrcNode, { sql: "SELECT code FROM rooms", limit: 500 });
+        knownRoomCodes = rq.rows.map((r) => r.code ?? r.room_code ?? "").filter(Boolean);
+      }
+      result = smrsiotPreflightService.validate(node, {
+        ...(options.source ? { source: options.source as "local" | "remote" } : {}),
+        ...(knownRoomCodes ? { knownRoomCodes } : {}),
+      });
+      break;
+    }
+    default:
+      throw new Error(`--action không hợp lệ cho smrsiot: ${action}`);
+  }
+  printJson(result);
+  return 0;
+}
+
+function cmdSmrc(parsed: ParsedArgs): number {
+  const config = getConfigService();
+  const selector = requireSelector(parsed);
+  const options = parsed.options;
+  const node = config.resolveNode(selector, options.cluster ? { cluster: options.cluster } : {});
+  const action = options.action;
+  if (!action) throw new Error("Thiếu --action cho lệnh smrc (telemetry_status|context_config|rate_limit_probe)");
+  let result: unknown;
+  switch (action) {
+    case "telemetry_status":
+      result = smrcService.getTelemetryStatus(node, {
+        ...(options.lines !== undefined ? { lines: options.lines } : {}),
+        ...(options.maxChars !== undefined ? { maxChars: options.maxChars } : {}),
+        ...(options.maxLines !== undefined ? { maxLines: options.maxLines } : {}),
+      });
+      break;
+    case "context_config":
+      result = smrcService.getContextConfig(node, {
+        ...(options.context ? { context: options.context } : {}),
+        ...(options.key ? { key: options.key } : {}),
+      });
+      break;
+    case "rate_limit_probe":
+      result = smrcService.rateLimitProbe(node, {
+        ...(options.path ? { path: options.path } : {}),
+        ...(options.count !== undefined ? { count: options.count } : {}),
+      });
+      break;
+    default:
+      throw new Error(`--action không hợp lệ cho smrc: ${action}`);
+  }
+  printJson(result);
+  return 0;
+}
+
+function cmdSmrcDb(parsed: ParsedArgs): number {
+  const config = getConfigService();
+  const selector = requireSelector(parsed);
+  const options = parsed.options;
+  const node = config.resolveNode(selector, options.cluster ? { cluster: options.cluster } : {});
+  const action = options.action;
+  if (!action) throw new Error("Thiếu --action cho lệnh smrc-db (query|telemetry_metrics)");
+  let result: unknown;
+  switch (action) {
+    case "query":
+      if (!options.sql) throw new Error("Thiếu --sql cho smrc-db --action query");
+      result = smrcDbService.query(node, {
+        sql: options.sql,
+        ...(options.limit !== undefined ? { limit: options.limit } : {}),
+        ...(options.contextXmlPath ? { contextXmlPath: options.contextXmlPath } : {}),
+      });
+      break;
+    case "telemetry_metrics":
+      result = smrcDbService.getTelemetryMetrics(node, {
+        ...(options.gatewayId ? { gatewayId: options.gatewayId } : {}),
+        ...(options.limit !== undefined ? { limit: options.limit } : {}),
+      });
+      break;
+    default:
+      throw new Error(`--action không hợp lệ cho smrc-db: ${action}`);
+  }
+  printJson(result);
+  return 0;
+}
+
+function cmdSmrcAdmin(parsed: ParsedArgs): number {
+  const config = getConfigService();
+  const selector = requireSelector(parsed);
+  const options = parsed.options;
+  const node = config.resolveNode(selector, options.cluster ? { cluster: options.cluster } : {});
+  const action = options.action;
+  if (!action) {
+    throw new Error(
+      "Thiếu --action cho lệnh smrc-admin (list_rooms|upsert_room|list_hardware_configs|delete_hardware_configs|trigger_setup|trigger_telemetry)",
+    );
+  }
+  const payload = parseJsonData(options.data);
+  let result: unknown;
+  switch (action) {
+    case "list_rooms":
+      result = smrcAdminService.listRooms(node, options.token ? { token: options.token } : {});
+      break;
+    case "upsert_room":
+      if (!options.roomCode) throw new Error("Thiếu --room-code cho upsert_room");
+      result = smrcAdminService.upsertRoom(node, {
+        roomCode: options.roomCode,
+        payload: payload ?? {},
+        ...(options.method ? { method: options.method as "POST" | "PUT" } : {}),
+        ...(options.token ? { token: options.token } : {}),
+        dryRun: options.dryRun,
+        allowWrite: options.allowWrite,
+      });
+      break;
+    case "list_hardware_configs":
+      result = smrcAdminService.listHardwareConfigs(node, {
+        ...(options.gatewayId ? { gatewayId: options.gatewayId } : {}),
+        ...(options.token ? { token: options.token } : {}),
+      });
+      break;
+    case "delete_hardware_configs":
+      result = smrcAdminService.deleteHardwareConfigs(node, {
+        ...(options.gatewayId ? { gatewayId: options.gatewayId } : {}),
+        ...(options.configId ? { configId: options.configId } : {}),
+        ...(options.token ? { token: options.token } : {}),
+        dryRun: options.dryRun,
+        allowWrite: options.allowWrite,
+      });
+      break;
+    case "trigger_setup":
+      if (!options.gatewayId) throw new Error("Thiếu --gateway-id cho trigger_setup");
+      result = smrcAdminService.triggerSetup(node, {
+        gatewayId: options.gatewayId,
+        ...(payload ? { payload } : {}),
+        ...(options.endpoint ? { endpoint: options.endpoint } : {}),
+        ...(options.token ? { token: options.token } : {}),
+        dryRun: options.dryRun,
+        allowWrite: options.allowWrite,
+      });
+      break;
+    case "trigger_telemetry":
+      if (!options.gatewayId) throw new Error("Thiếu --gateway-id cho trigger_telemetry");
+      result = smrcAdminService.triggerTelemetry(node, {
+        gatewayId: options.gatewayId,
+        ...(options.token ? { token: options.token } : {}),
+        dryRun: options.dryRun,
+        allowWrite: options.allowWrite,
+      });
+      break;
+    default:
+      throw new Error(`--action không hợp lệ cho smrc-admin: ${action}`);
+  }
+  printJson(result);
+  return 0;
+}
+
+async function cmdAppConfig(parsed: ParsedArgs): Promise<number> {
+  const config = getConfigService();
+  const selector = requireSelector(parsed);
+  const options = parsed.options;
+  const node = config.resolveNode(selector, options.cluster ? { cluster: options.cluster } : {});
+  const action = options.action;
+  if (!action) throw new Error("Thiếu --action cho lệnh app-config (pull_smrsiot|push_smrsiot|set_smrc_context)");
+  let result: unknown;
+  switch (action) {
+    case "pull_smrsiot":
+      result = smrsiotService.pullConfig(node, { files: options.files, dryRun: options.dryRun });
+      break;
+    case "push_smrsiot":
+      result = await smrsiotService.pushConfig(node, {
+        files: options.files,
+        noRestart: options.noRestart,
+        dryRun: options.dryRun,
+        allowWrite: options.allowWrite,
+        timeoutSeconds: options.timeout,
+      });
+      break;
+    case "set_smrc_context":
+      result = await smrcService.setContextConfig(node, {
+        context: options.context,
+        set: parseSetMap(options.set),
+        noRestart: options.noRestart,
+        dryRun: options.dryRun,
+        allowWrite: options.allowWrite,
+        timeoutSeconds: options.timeout,
+      });
+      break;
+    default:
+      throw new Error(`--action không hợp lệ cho app-config: ${action}`);
+  }
+  printJson(result);
+  return 0;
+}
+
+async function cmdReconfigureGateway(parsed: ParsedArgs): Promise<number> {
+  const config = getConfigService();
+  const selector = requireSelector(parsed);
+  const options = parsed.options;
+  if (!options.smrcNode) {
+    throw new Error("Thiếu --smrc-node <selector> cho lệnh reconfigure-gateway");
+  }
+  const gatewayNode = config.resolveNode(selector, options.cluster ? { cluster: options.cluster } : {});
+  const smrcNode = config.resolveNode(options.smrcNode, options.cluster ? { cluster: options.cluster } : {});
+  const result = await reconfigureGatewayService.run(gatewayNode, smrcNode, {
+    gatewayId: options.gatewayId,
+    files: options.files,
+    skipPreflight: options.skipPreflight,
+    skipDeleteConfigs: options.skipDeleteConfigs,
+    timeoutSeconds: options.timeout,
+    dryRun: options.dryRun,
+    allowWrite: options.allowWrite,
+    onProgress: (ev) => {
+      const elapsed = ev.elapsedSeconds !== undefined ? ` (${ev.elapsedSeconds.toFixed(1)}s)` : "";
+      writeErr(`  [progress:${ev.phase}] ${ev.message}${elapsed}\n`);
+    },
+  });
+  printJson(result);
+  return result.ok ? 0 : 1;
 }
 
 export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
@@ -386,6 +685,18 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
         return await cmdLogs(parsed);
       case "log-levels":
         return await cmdLogLevels(parsed);
+      case "smrsiot":
+        return cmdSmrsiot(parsed);
+      case "smrc":
+        return cmdSmrc(parsed);
+      case "smrc-db":
+        return cmdSmrcDb(parsed);
+      case "smrc-admin":
+        return cmdSmrcAdmin(parsed);
+      case "app-config":
+        return await cmdAppConfig(parsed);
+      case "reconfigure-gateway":
+        return await cmdReconfigureGateway(parsed);
       default:
         throw new Error(`Command không hỗ trợ: ${parsed.command}. Xem --help.`);
     }

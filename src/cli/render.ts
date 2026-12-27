@@ -10,12 +10,15 @@ export interface ProbeView {
   path: string;
   code: number;
   accepted: boolean;
+  reason?: string;
 }
 
 export interface StatusView {
   active: string;
   probes: ProbeView[];
   ok: boolean;
+  ssh?: { ok: boolean; latencyMs: number; error?: string };
+  service?: { ok: boolean; active: string; error?: string };
 }
 
 export interface CheckView {
@@ -125,11 +128,19 @@ Commands:
   start|stop|restart <selector> [--cluster <cluster>] [--timeout <sec>] [--allow-write] [--dry-run]
   deploy <selector> [--cluster <cluster>] [--artifact <path>] [--context <name>] [--with-config]
          [--no-build] [--with-tests] [--timeout <sec>] [--dry-run] [--allow-write]
-  logs <selector> [--cluster <cluster>] [--lines <N>] [--grep <regex>] [--follow] [--fetch <dir>]
-       [--journal [N]] [--file <a,b>]
+  logs <selector> [--cluster <cluster>] [--lines <N>] [--grep <regex>] [--since <time>]
+       [--context-lines <N>] [--ignore-case] [--trace-id <id>] [--ip <addr>] [--preset <name>]
+       [--follow] [--fetch <dir>] [--journal [N]] [--file <a,b>]
   log-levels <selector> [--cluster <cluster>] [--show] [--preset dev|staging|prod]
              [--set KEY=VALUE]... [--no-restart] [--dry-run] [--allow-write]
   loglevels                                            alias of log-levels
+  smrsiot <selector> --action <telemetry|devices|config|diag_w1|diag_i2c|preflight> [--json]
+  smrc <selector> --action <telemetry_status|context_config|rate_limit_probe> [--json]
+  smrc-db <selector> --action <query|telemetry_metrics> [--sql <SQL>] [--limit <N>] [--gateway-id <id>]
+  smrc-admin <selector> --action <list_rooms|upsert_room|list_hardware_configs|delete_hardware_configs|trigger_setup|trigger_telemetry>
+             [--room-code <code>] [--gateway-id <id>] [--config-id <id>] [--data <json>] [--dry-run] [--allow-write]
+  app-config <selector> --action <pull_smrsiot|push_smrsiot|set_smrc_context> [--files <a,b>] [--set K=V]... [--dry-run] [--allow-write]
+  reconfigure-gateway <gateway> --smrc-node <smrc> [--gateway-id <id>] [--files <a,b>] [--timeout <sec>] [--dry-run] [--allow-write]
 
 Global:
   -h, --help            show this help
@@ -215,14 +226,18 @@ export function renderValidate(result: ConfigValidationResult): string {
 
 export function renderStatus(node: PublicNode, status: StatusView): string {
   let out = step(`Status ${node.selector}`);
+  if (status.ssh) {
+    if (status.ssh.ok) out += ok(`ssh reachable (${status.ssh.latencyMs}ms)`);
+    else out += warn(`ssh failed: ${status.ssh.error ?? "unreachable"}`);
+  }
   if (status.active === "active") out += ok(`service ${node.tomcat.service} active`);
-  else out += warn(`service ${node.tomcat.service} ${status.active || "unknown"}`);
+  else out += warn(`service ${node.tomcat.service} ${status.active || "unknown"}${status.service?.error ? ` (${status.service.error})` : ""}`);
   if (status.probes.length === 0) {
     out += info("probes: (none)");
   } else {
     for (const probe of status.probes) {
       if (probe.accepted) out += ok(`probe ${probe.path} ${probe.code}`);
-      else out += warn(`probe ${probe.path} ${probe.code} (không được accept)`);
+      else out += warn(`probe ${probe.path} ${probe.code}${probe.reason ? ` — ${probe.reason}` : " (không được accept)"}`);
     }
   }
   return out;

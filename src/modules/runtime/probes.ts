@@ -22,5 +22,5 @@ export function normalizeProbes(node: ResolvedNode): NormalizedProbe[] {
 export function probeCommand(httpPort: number, probePath: string): string {
   const normalized = probePath.startsWith("/") ? probePath : `/${probePath}`;
   const url = shQuote(`http://127.0.0.1:${httpPort}${normalized}`);
-  return `curl -sS -o /dev/null -w '%{http_code}' --max-time 4 ${url} 2>/dev/null || echo 000`;
+  return `curl -sS -o /dev/null -w '%{http_code}' --max-time 4 ${url} || echo 000`;
 }

@@ -13,6 +13,8 @@ export type DomainErrorCode =
   | "APP_NOT_FOUND"
   | "DEVICE_NOT_FOUND"
   | "XML_INVALID"
+  | "CONFIG_ERROR"
+  | "AUTH_ERROR"
   | "TIMEOUT"
   | "CANCELLED"
   | "TRANSPORT_ERROR";

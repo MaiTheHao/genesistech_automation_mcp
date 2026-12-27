@@ -17,6 +17,8 @@ export interface TelemetrySourceStatus {
 export interface GetTelemetryStatusOptions {
   lines?: number;
   file?: string;
+  maxChars?: number;
+  maxLines?: number;
 }
 
 export interface GetTelemetryStatusResult {
@@ -27,6 +29,7 @@ export interface GetTelemetryStatusResult {
   sources: TelemetrySourceStatus[];
   errorCount: number;
   recentLines: string[];
+  truncated?: boolean;
 }
 
 export interface GetContextConfigOptions {
@@ -114,6 +117,29 @@ function validateLines(raw: number | undefined): number {
   return lines;
 }
 
+const DEFAULT_RECENT_LINES = 50;
+const DEFAULT_RECENT_CHARS = 12000;
+
+function validateMaxChars(raw: number | undefined): number {
+  const maxChars = raw ?? DEFAULT_RECENT_CHARS;
+  if (!Number.isInteger(maxChars) || maxChars < 200 || maxChars > 200000) {
+    throw new DomainError("INVALID_ARGUMENT", `max_chars không hợp lệ: ${String(raw)}`, {
+      hint: "max_chars phải là số nguyên trong [200,200000]",
+    });
+  }
+  return maxChars;
+}
+
+function validateMaxLines(raw: number | undefined): number {
+  const maxLines = raw ?? DEFAULT_RECENT_LINES;
+  if (!Number.isInteger(maxLines) || maxLines < 1 || maxLines > 200) {
+    throw new DomainError("INVALID_ARGUMENT", `max_lines không hợp lệ: ${String(raw)}`, {
+      hint: "max_lines phải là số nguyên trong [1,200]",
+    });
+  }
+  return maxLines;
+}
+
 function validateCount(raw: number | undefined): number {
   const count = raw ?? 70;
   if (!Number.isInteger(count) || count < 1 || count > 200) {
@@ -152,7 +178,14 @@ function timestamp(): string {
 }
 
 function parseTimestampPrefix(line: string): string | undefined {
-  const m = /^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?)/.exec(line);
+  const m = /^\[?(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\]?/.exec(line);
+  return m?.[1];
+}
+
+function findTimestamp(line: string): string | undefined {
+  const prefix = parseTimestampPrefix(line);
+  if (prefix) return prefix;
+  const m = /(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?)/.exec(line);
   return m?.[1];
 }
 
@@ -203,7 +236,8 @@ function parseLastRunAt(lines: string[]): string | undefined {
   for (let i = lines.length - 1; i >= 0; i--) {
     const line = lines[i]!;
     if (/Starting batch collection|GLOBAL_TELEMETRY_COLLECTION_JOB/i.test(line)) {
-      return parseTimestampPrefix(line) ?? line.trim().slice(0, 64);
+      const ts = findTimestamp(line);
+      if (ts) return ts;
     }
   }
   return undefined;
@@ -281,14 +315,33 @@ export class SmrcService {
         details: { status: res.status, stderr: res.stderr.trim() },
       });
     }
-    const recentLines = res.stdout
+    const allLines = res.stdout
       .split(/\r?\n/)
       .filter((l) => l.trim().length > 0)
       .map((l) => redactTextSecrets(l));
-    const errorCount = recentLines.filter((l) => /\b(Failed|ERROR)\b/i.test(l)).length;
-    const sources = parseSources(recentLines);
-    const lastRunAt = parseLastRunAt(recentLines);
-    const gatewaysExpected = parseGatewaysExpected(recentLines);
+    const errorCount = allLines.filter((l) => /\b(Failed|ERROR)\b/i.test(l)).length;
+    const sources = parseSources(allLines);
+    const lastRunAt = parseLastRunAt(allLines);
+    const gatewaysExpected = parseGatewaysExpected(allLines);
+
+    const maxLines = validateMaxLines(options.maxLines);
+    const maxChars = validateMaxChars(options.maxChars);
+    let truncated = allLines.length > maxLines;
+    const tail = allLines.slice(-maxLines);
+    const kept: string[] = [];
+    let usedChars = 0;
+    for (let i = tail.length - 1; i >= 0; i--) {
+      const line = tail[i]!;
+      const cost = line.length + (kept.length > 0 ? 1 : 0);
+      if (usedChars + cost > maxChars) {
+        truncated = true;
+        if (kept.length === 0) kept.unshift(line.slice(0, maxChars));
+        break;
+      }
+      kept.unshift(line);
+      usedChars += cost;
+    }
+    const recentLines = kept;
 
     return {
       nodeId: node.id,
@@ -298,20 +351,72 @@ export class SmrcService {
       sources,
       errorCount,
       recentLines,
+      ...(truncated ? { truncated } : {}),
     };
+  }
+
+  resolveContextConfigDir(node: ResolvedNode): string {
+    return node.tomcat.contextConfigDir ?? path.posix.join(node.tomcat.configDir, "Catalina", "localhost");
+  }
+
+  resolveContextCandidates(node: ResolvedNode, context: string): string[] {
+    const descriptor = path.posix.join(this.resolveContextConfigDir(node), `${context}.xml`);
+    const candidates = [descriptor];
+    if (context === "ROOT") {
+      const globalPath =
+        node.tomcat.contextXmlPath ?? path.posix.join(node.tomcat.configDir, "context.xml");
+      if (globalPath !== descriptor) candidates.push(globalPath);
+    }
+    return candidates;
+  }
+
+  private readContextXml(node: ResolvedNode, context: string): { path: string; xml: string } {
+    const candidates = this.resolveContextCandidates(node, context);
+    const script = [
+      "set -eu",
+      `for f in ${candidates.map((p) => shQuote(p)).join(" ")}; do`,
+      '  if [ -f "$f" ]; then',
+      '    printf \'__CONTEXT_PATH__:%s\\n\' "$f"',
+      '    cat "$f"',
+      "    exit 0",
+      "  fi",
+      "done",
+      "printf '__CONTEXT_MISSING__\\n'",
+    ].join("\n");
+    const transport = getTransportService().forNode(node);
+    const res = transport.run(`sh -lc ${shQuote(script)}`, { sudo: true, check: false, capture: true });
+    if (res.status !== 0) {
+      throw new DomainError(
+        "TRANSPORT_ERROR",
+        `Không đọc được context config ${candidates.join(" hoặc ")} trên ${node.id}`,
+        {
+          details: { status: res.status, stderr: redactTextSecrets(res.stderr.trim()), candidates },
+        },
+      );
+    }
+    const lines = res.stdout.split(/\r?\n/);
+    let xmlPath = candidates[0]!;
+    let start = 0;
+    if (lines[0]?.startsWith("__CONTEXT_PATH__:")) {
+      xmlPath = lines[0].slice("__CONTEXT_PATH__:".length).trim();
+      start = 1;
+    } else if (res.stdout.includes("__CONTEXT_MISSING__")) {
+      throw new DomainError(
+        "TRANSPORT_ERROR",
+        `Không tìm thấy context config cho context "${context}" trên ${node.id} (đã thử: ${candidates.join(", ")})`,
+        {
+          details: { candidates, context },
+          hint: "Cấu hình tomcat.contextConfigDir hoặc tomcat.contextXmlPath trỏ tới context descriptor/context.xml trên node.",
+        },
+      );
+    }
+    const xml = lines.slice(start).join("\n");
+    return { path: xmlPath, xml };
   }
 
   getContextConfig(node: ResolvedNode, options: GetContextConfigOptions = {}): GetContextConfigResult {
     const context = validateContextName(options.context, "ROOT");
-    const xmlPath = path.posix.join(node.tomcat.configDir, "Catalina", "localhost", `${context}.xml`);
-    const transport = getTransportService().forNode(node);
-    const res = transport.run(`sudo -n cat ${shQuote(xmlPath)}`, { check: false, capture: true });
-    if (res.status !== 0) {
-      throw new DomainError("TRANSPORT_ERROR", `Không đọc được context config ${xmlPath} trên ${node.id}`, {
-        details: { status: res.status, stderr: res.stderr.trim() },
-      });
-    }
-    const xml = res.stdout;
+    const { path: xmlPath, xml } = this.readContextXml(node, context);
     let params = parseContextParams(xml);
     if (options.key) {
       const key = options.key.trim();
@@ -344,18 +449,8 @@ export class SmrcService {
 
     assertWritableOrDryRun(node, options, "setContextConfig");
 
-    const xmlPath = path.posix.join(node.tomcat.configDir, "Catalina", "localhost", `${context}.xml`);
+    const { path: xmlPath, xml: original } = this.readContextXml(node, context);
     const transport = getTransportService().forNode(node);
-
-    // Read current XML (needed for both dryRun diff and real update; dryRun still must not mutate but spec says "dryRun returns before/after diff with zero mutations" - it doesn't forbid reads; but says "zero transport calls" in pushConfig; for setContextConfig it says "dryRun returns before/after diff with zero mutations" - no explicit zero transport calls, but safer to read? Wait - need to be precise.)
-    // Spec: "dryRun returns before/after diff with zero mutations. Real run backs up..." It does NOT say zero transport calls. But to compute diff we must read. That implies read is ok.
-    const res = transport.run(`sudo -n cat ${shQuote(xmlPath)}`, { check: false, capture: true });
-    if (res.status !== 0) {
-      throw new DomainError("TRANSPORT_ERROR", `Không đọc được ${xmlPath} trên ${node.id}`, {
-        details: { status: res.status, stderr: res.stderr.trim() },
-      });
-    }
-    const original = res.stdout;
     if (!original.includes("<Context") || !original.includes("</Context>")) {
       throw new DomainError("XML_INVALID", `File ${xmlPath} không phải Context XML hợp lệ`, {
         details: { path: xmlPath },
@@ -394,7 +489,7 @@ export class SmrcService {
     }
 
     const stamp = timestamp();
-    const backupPath = path.posix.join(node.deploy.backupDir, stamp, `${context}.xml`);
+    const backupPath = path.posix.join(node.deploy.backupDir, stamp, path.posix.basename(xmlPath));
     const localTmp = path.join(process.env.TMPDIR ?? "/tmp/opencode", `genesistech-ctx-${process.pid}-${Date.now()}.xml`);
     // write local tmp
     await fs.promises.mkdir(path.dirname(localTmp), { recursive: true });
@@ -406,14 +501,14 @@ export class SmrcService {
 
     const script = [
       "set -eu",
-      `sudo -n mkdir -p ${shQuote(path.posix.dirname(xmlPath))} ${shQuote(path.posix.dirname(backupPath))}`,
-      `if sudo -n test -f ${shQuote(xmlPath)}; then sudo -n cp -a ${shQuote(xmlPath)} ${shQuote(backupPath)}; fi`,
-      `sudo -n cp ${shQuote(remoteTmp)} ${shQuote(xmlPath)}`,
-      `sudo -n chown ${shQuote(`${node.tomcat.user}:${node.tomcat.group}`)} ${shQuote(xmlPath)}`,
-      "sudo -n chmod 0640 " + shQuote(xmlPath),
+      `mkdir -p ${shQuote(path.posix.dirname(xmlPath))} ${shQuote(path.posix.dirname(backupPath))}`,
+      `if test -f ${shQuote(xmlPath)}; then cp -a ${shQuote(xmlPath)} ${shQuote(backupPath)}; fi`,
+      `cp ${shQuote(remoteTmp)} ${shQuote(xmlPath)}`,
+      `chown ${shQuote(`${node.tomcat.user}:${node.tomcat.group}`)} ${shQuote(xmlPath)}`,
+      "chmod 0640 " + shQuote(xmlPath),
       `rm -f ${shQuote(remoteTmp)}`,
     ].join("\n");
-    const installRes = transport.run(`sh -lc ${shQuote(script)}`, { check: false, capture: true });
+    const installRes = transport.run(`sh -lc ${shQuote(script)}`, { sudo: true, check: false, capture: true });
     if (installRes.status !== 0) {
       throw new DomainError("TRANSPORT_ERROR", `Cập nhật ${xmlPath} thất bại trên ${node.id}`, {
         details: { status: installRes.status, stderr: installRes.stderr.trim() },

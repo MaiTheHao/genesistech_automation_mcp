@@ -73,6 +73,8 @@
         "catalinaBase": { "type": "string" },
         "webapps": { "type": "string" },
         "configDir": { "type": "string" },
+        "contextXmlPath": { "type": "string", "description": "Optional explicit path to Tomcat context.xml (defaults to <configDir>/context.xml)." },
+        "contextConfigDir": { "type": "string", "description": "Optional explicit directory for context descriptors (defaults to <configDir>/Catalina/localhost)." },
         "logsDir": { "type": "string" },
         "httpPort": { "type": "integer", "minimum": 1, "maximum": 65535 },
         "user": { "type": "string", "default": "tomcat" },
@@ -172,6 +174,22 @@
           "path": { "type": "string" },
           "accept": { "type": "array", "items": { "type": "integer" }, "default": [200] }
         }
+      }
+    },
+    "smrc": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional SMRC integration settings (env var names only for fallback DB/API credentials; never inline secrets).",
+      "properties": {
+        "dbHostEnv": { "type": "string" },
+        "dbPortEnv": { "type": "string" },
+        "dbNameEnv": { "type": "string" },
+        "dbUserEnv": { "type": "string" },
+        "dbPasswordEnv": { "type": "string" },
+        "apiBasePath": { "type": "string" },
+        "apiUserEnv": { "type": "string" },
+        "apiPasswordEnv": { "type": "string" },
+        "apiTokenEnv": { "type": "string" }
       }
     },
     "metadata": { "type": "object" }

@@ -4,7 +4,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "../src/cli/args.ts";
-import { usage } from "../src/cli/render.ts";
+import { usage, renderStatus } from "../src/cli/render.ts";
 import { ConfigService } from "../src/modules/config/index.ts";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -343,4 +343,98 @@ test("CLI spawned: errors go to stderr with fail marker and exit 1", () => {
   const noCommand = runCli([]);
   assert.equal(noCommand.status, 1);
   assert.match(noCommand.stdout, /Usage:/);
+});
+
+test("parseArgs parses new commands and flags (smrsiot, smrc, smrc-db, smrc-admin, app-config, reconfigure-gateway, logs filters)", () => {
+  const p1 = parseArgs([
+    "smrc-db",
+    "lab/main",
+    "--action",
+    "query",
+    "--sql",
+    "SELECT 1",
+    "--limit",
+    "20",
+  ]);
+  assert.equal(p1.command, "smrc-db");
+  assert.equal(p1.selector, "lab/main");
+  assert.equal(p1.options.action, "query");
+  assert.equal(p1.options.sql, "SELECT 1");
+  assert.equal(p1.options.limit, 20);
+
+  const p2 = parseArgs([
+    "reconfigure-gateway",
+    "lab/gw1",
+    "--smrc-node",
+    "lab/main",
+    "--files",
+    "setup.json,config.properties",
+    "--dry-run",
+    "--allow-write",
+  ]);
+  assert.equal(p2.command, "reconfigure-gateway");
+  assert.equal(p2.options.smrcNode, "lab/main");
+  assert.deepEqual(p2.options.files, ["setup.json", "config.properties"]);
+  assert.equal(p2.options.dryRun, true);
+  assert.equal(p2.options.allowWrite, true);
+
+  const p3 = parseArgs([
+    "logs",
+    "lab/main",
+    "--since",
+    "2026-12-26 10:00:00",
+    "--context-lines",
+    "3",
+    "--ignore-case",
+    "--trace-id",
+    "tr-1",
+    "--ip",
+    "10.0.0.1",
+  ]);
+  assert.equal(p3.options.since, "2026-12-26 10:00:00");
+  assert.equal(p3.options.contextLines, 3);
+  assert.equal(p3.options.ignoreCase, true);
+  assert.equal(p3.options.traceId, "tr-1");
+  assert.equal(p3.options.ip, "10.0.0.1");
+});
+
+test("renderStatus renders 3-layer ssh/service/probes with reasons", () => {
+  const text = renderStatus(
+    {
+      selector: "lab/gw1",
+      cluster: "lab",
+      id: "gw1",
+      configPath: "",
+      role: "gateway",
+      access: "rw",
+      connection: { type: "ssh", host: "192.0.2.1", user: "u", sudoMode: "password" },
+      tomcat: {
+        service: "tomcat10",
+        catalinaHome: "/usr/share/tomcat10",
+        catalinaBase: "/var/lib/tomcat10",
+        webapps: "/var/lib/tomcat10/webapps",
+        configDir: "/etc/tomcat10",
+        logsDir: "/var/log/tomcat10",
+        httpPort: 8080,
+        user: "tomcat",
+        group: "tomcat",
+        sudoMode: "password",
+      },
+      apps: [],
+      deploy: { war: "", warPath: "", context: "ROOT", build: { type: "none" }, config: [], backupDir: "" },
+      logging: { engine: "logback", runtimeConfigurable: false },
+      probes: [],
+      secrets: { authResolved: true, sudoResolved: true },
+    },
+    {
+      ok: false,
+      active: "active",
+      ssh: { ok: true, latencyMs: 12 },
+      service: { ok: true, active: "active" },
+      probes: [{ path: "/", code: 0, accepted: false, reason: "curl: (7) Failed to connect" }],
+    },
+  );
+  assert.match(text, /ssh reachable \(12ms\)/);
+  assert.match(text, /service tomcat10 active/);
+  assert.match(text, /Failed to connect/);
 });

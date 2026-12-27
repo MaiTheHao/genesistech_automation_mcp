@@ -40,6 +40,8 @@ export interface TomcatConfig {
   catalinaBase: string;
   webapps: string;
   configDir: string;
+  contextXmlPath?: string;
+  contextConfigDir?: string;
   logsDir: string;
   httpPort: number;
   user: string;
@@ -100,6 +102,18 @@ export interface ProbeConfig {
   accept: number[];
 }
 
+export interface SmrcIntegrationConfig {
+  dbHostEnv?: string;
+  dbPortEnv?: string;
+  dbNameEnv?: string;
+  dbUserEnv?: string;
+  dbPasswordEnv?: string;
+  apiBasePath?: string;
+  apiUserEnv?: string;
+  apiPasswordEnv?: string;
+  apiTokenEnv?: string;
+}
+
 export interface NodeConfig {
   apiVersion: "genesistech.node/v2";
   id: string;
@@ -112,6 +126,7 @@ export interface NodeConfig {
   deploy: DeployConfig;
   logging: LoggingConfig;
   probes: ProbeConfig[];
+  smrc?: SmrcIntegrationConfig;
   metadata?: Record<string, unknown>;
 }
 

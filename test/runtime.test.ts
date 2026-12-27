@@ -217,7 +217,67 @@ test("runtime isActive/probes/status use transport and evaluate acceptance", asy
     const status = runtimeService.status(node);
     assert.deepEqual(status.probes, [{ path: "/", code: 500, accepted: false }]);
     assert.equal(status.ok, false);
+    assert.equal(status.ssh.ok, true);
+    assert.equal(status.service.ok, true);
   });
+});
+
+test("status separates ssh failure from service and probe", async () => {
+  const { config } = makeFixture();
+  const node = config.resolveNode("local-rw");
+  const sshDown = makeFake(node, (command) => {
+    if (command === "true") {
+      return { status: 255, stdout: "", stderr: "ssh: connect to host timed out" };
+    }
+    return { status: 0, stdout: "active\n", stderr: "" };
+  });
+  await withFakeTransport(() => sshDown.transport, () => {
+    const status = runtimeService.status(node);
+    assert.equal(status.ok, false);
+    assert.equal(status.ssh.ok, false);
+    assert.match(status.ssh.error ?? "", /timed out/);
+    assert.equal(status.service.ok, false);
+    assert.equal(status.service.active, "unreachable");
+    assert.deepEqual(status.probes, []);
+  });
+  assert.equal(sshDown.calls.length, 1);
+});
+
+test("status reports active service with failing probe reason", async () => {
+  const { config } = makeFixture();
+  const node = config.resolveNode("local-rw");
+  const probeFail = makeFake(node, (command) => {
+    if (command === "true") return { status: 0, stdout: "", stderr: "" };
+    if (command.includes("systemctl is-active")) return { status: 0, stdout: "active\n", stderr: "" };
+    if (command.includes("curl")) {
+      return { status: 0, stdout: "000\n", stderr: "curl: (7) Failed to connect to 127.0.0.1 port 8080" };
+    }
+    return { status: 0, stdout: "", stderr: "" };
+  });
+  await withFakeTransport(() => probeFail.transport, () => {
+    const status = runtimeService.status(node);
+    assert.equal(status.ok, false);
+    assert.equal(status.ssh.ok, true);
+    assert.equal(status.service.ok, true);
+    assert.equal(status.probes[0]?.accepted, false);
+    assert.equal(status.probes[0]?.code, 0);
+    assert.match(status.probes[0]?.reason ?? "", /Failed to connect/);
+  });
+});
+
+test("controlService emits phase progress events", async () => {
+  const { config } = makeFixture();
+  const node = config.resolveNode("local-rw");
+  const fake = makeFake(node, readyHandler);
+  const events: Array<{ phase: string; message: string }> = [];
+  await withFakeTransport(() => fake.transport, async () => {
+    await runtimeService.controlService(node, "restart", {
+      timeoutSeconds: 5,
+      onProgress: (ev) => events.push({ phase: ev.phase, message: ev.message }),
+    });
+  });
+  assert.ok(events.some((e) => e.phase === "control_service"));
+  assert.ok(events.some((e) => e.phase === "wait_ready"));
 });
 
 test("runtime waitReady resolves when ready and throws on timeout", async () => {

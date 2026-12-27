@@ -2,7 +2,7 @@ import { getConfigService, type PublicNode } from "../config/index.ts";
 import { redactTextSecrets, REDACTED } from "../smrs/index.ts";
 import type { DeployResult } from "../deploy/index.ts";
 import type { ApplyLogLevelsResult } from "../loglevels/index.ts";
-import type { ProbeResult } from "../runtime/index.ts";
+import type { ProbeResult, ServiceCheckStatus, SshCheckStatus } from "../runtime/service.ts";
 import type { VerifyCheck } from "../verify/index.ts";
 
 export interface NodeSummary {
@@ -37,6 +37,8 @@ export interface HealthNodeResult {
   id: string;
   ok: boolean;
   active?: string;
+  ssh?: SshCheckStatus;
+  service?: ServiceCheckStatus;
   probes?: ProbeResult[];
   checks?: VerifyCheck[];
   error?: string;
@@ -63,6 +65,8 @@ export function toHealthSummary(mode: "status" | "verify", results: HealthNodeRe
         id: result.id,
         ok: false,
         ...(result.active !== undefined ? { active: result.active } : {}),
+        ...(result.ssh !== undefined ? { ssh: result.ssh } : {}),
+        ...(result.service !== undefined ? { service: result.service } : {}),
         ...(failingProbes.length > 0 ? { probes: failingProbes } : {}),
         ...(failingChecks.length > 0 ? { checks: failingChecks } : {}),
         ...(result.error !== undefined ? { error: result.error } : {}),

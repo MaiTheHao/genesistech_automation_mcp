@@ -64,6 +64,12 @@ export class ConfigService {
     this.env = options.env ? { ...options.env } : loadEnv(this.root);
   }
 
+  envValue(name: string | undefined): string | undefined {
+    if (!name) return undefined;
+    const value = this.env[name];
+    return value !== undefined && value !== "" ? value : undefined;
+  }
+
   resolvePath(raw: string): string {
     const expanded = expandHome(raw.trim());
     return path.isAbsolute(expanded) ? path.normalize(expanded) : path.resolve(this.root, expanded);

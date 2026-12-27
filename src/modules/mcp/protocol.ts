@@ -24,8 +24,8 @@ export const MCP_INSTRUCTIONS = `GenesisTech control plane for SMRC/SMRS/SMRSIOT
 Selectors: <node> or <cluster>/<node>; pass \`cluster\` to scope lists or disambiguate.
 Rules:
 - Never guess node data; use \`inventory\` (summary default; format="full" for details) or \`genesistech://inventory\`.
-- Read first: \`health\`, \`logs\`, \`get_log_levels\`, \`smrsiot\`, \`smrc\` are read-only.
-- Mutations: \`service\`, \`deploy\` (supports \`app\` on hybrid nodes), \`set_log_levels\`, \`app_config\`. Always run \`dry_run=true\` first, confirm plan with user, then apply.
+- Read first: \`health\` (reports ssh/service/probes layers), \`logs\` (supports since/context/trace_id/ip), \`get_log_levels\`, \`smrsiot\` (includes preflight), \`smrc\`, \`smrc_db\` (read-only SQL & telemetry freshness).
+- Mutations: \`service\`, \`deploy\`, \`set_log_levels\`, \`app_config\`, \`smrc_admin\`, \`reconfigure_gateway\`. Always run \`dry_run=true\` first, confirm plan with user, then apply.
 - access="ro" rejects writes unless \`allow_write=true\` (only when user explicitly requests a write).
 - On isError, parse JSON \`{error:{code,message,hint,retryWith}}\` and follow \`retryWith\`.
 - Live log follow/fetch are CLI-only; \`logs\` returns bounded snapshots (use \`preset="smrsiot_telemetry"\` for SMRSIOT journal logs).`;
@@ -52,7 +52,20 @@ export type JsonRpcResponse = JsonRpcSuccessResponse | JsonRpcErrorResponse;
 
 export interface McpRequestContext {
   signal: AbortSignal;
-  progress?: (update: { progress: number; total?: number; message?: string }) => void;
+  progress?: (update: {
+    progress: number;
+    total?: number;
+    message?: string;
+    phase?: string;
+    nodeId?: string;
+  }) => void;
+  onProgress?: (update: {
+    progress: number;
+    total?: number;
+    message?: string;
+    phase?: string;
+    nodeId?: string;
+  }) => void;
 }
 
 export function success(id: JsonRpcId, result: unknown): JsonRpcSuccessResponse {

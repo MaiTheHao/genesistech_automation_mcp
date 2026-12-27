@@ -304,3 +304,49 @@ test("apps[].war and apps[].configDir are optional per-app overrides", () => {
   });
   assert.deepEqual(pub.apps[1], { name: "smrc", context: "smrc" });
 });
+
+test("tomcat optional contextXmlPath and contextConfigDir validate", () => {
+  const root = fs.mkdtempSync(path.join("/tmp/opencode", "genesistech-tomcat-paths-"));
+  write(root, "config/clusters/alpha.json", baseCluster("alpha"));
+  write(root, "config/nodes/alpha/custom-tomcat.json", localNode("custom-tomcat", {
+    tomcat: {
+      contextXmlPath: "/etc/tomcat10/custom-context.xml",
+      contextConfigDir: "/etc/tomcat10/Catalina/custom",
+    },
+  }));
+  const config = new ConfigService({ root, env: {} });
+  const result = config.validate();
+  assert.equal(result.ok, true, JSON.stringify(result.errors));
+  const resolved = config.resolveNode("custom-tomcat");
+  assert.equal(resolved.tomcat.contextXmlPath, "/etc/tomcat10/custom-context.xml");
+  assert.equal(resolved.tomcat.contextConfigDir, "/etc/tomcat10/Catalina/custom");
+});
+
+test("smrc fallback env config validates and rejects unknown keys", () => {
+  const root = fs.mkdtempSync(path.join("/tmp/opencode", "genesistech-smrc-cfg-"));
+  write(root, "config/clusters/alpha.json", baseCluster("alpha"));
+  write(root, "config/nodes/alpha/smrc-ok.json", localNode("smrc-ok", {
+    smrc: {
+      dbHostEnv: "SMRC_DB_HOST",
+      dbUserEnv: "SMRC_DB_USER",
+      dbPasswordEnv: "SMRC_DB_PASS",
+      apiBasePath: "/api/v1",
+      apiTokenEnv: "SMRC_API_TOKEN",
+    },
+  }));
+  const config = new ConfigService({ root, env: {} });
+  const okRes = config.validate();
+  assert.equal(okRes.ok, true, JSON.stringify(okRes.errors));
+  const resolved = config.resolveNode("smrc-ok");
+  assert.equal(resolved.smrc?.dbPasswordEnv, "SMRC_DB_PASS");
+  assert.equal(resolved.smrc?.apiBasePath, "/api/v1");
+
+  write(root, "config/nodes/alpha/smrc-bad.json", localNode("smrc-bad", {
+    smrc: {
+      dbPassword: "plaintext-not-allowed",
+    },
+  }));
+  const badRes = new ConfigService({ root, env: {} }).validate();
+  assert.equal(badRes.ok, false);
+  assert.match(badRes.errors.map((e) => e.message).join("\n"), /dbPassword/);
+});

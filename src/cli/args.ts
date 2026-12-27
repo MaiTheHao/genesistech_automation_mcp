@@ -20,6 +20,34 @@ export interface CliOptions {
   preset?: string;
   set?: string[];
   noRestart?: boolean;
+  since?: string;
+  contextLines?: number;
+  ignoreCase?: boolean;
+  traceId?: string;
+  ip?: string;
+  action?: string;
+  naturalId?: string;
+  bus?: number;
+  files?: string[];
+  source?: string;
+  smrcNode?: string;
+  key?: string;
+  path?: string;
+  count?: number;
+  sql?: string;
+  limit?: number;
+  contextXmlPath?: string;
+  maxChars?: number;
+  maxLines?: number;
+  token?: string;
+  gatewayId?: string;
+  roomCode?: string;
+  configId?: string;
+  method?: string;
+  endpoint?: string;
+  data?: string;
+  skipPreflight?: boolean;
+  skipDeleteConfigs?: boolean;
 }
 
 export interface ParsedArgs {
@@ -138,6 +166,92 @@ export function parseArgs(argv: string[]): ParsedArgs {
         break;
       case "no-restart":
         options.noRestart = true;
+        break;
+      case "since":
+        options.since = takeValue();
+        break;
+      case "context-lines":
+      case "C":
+        options.contextLines = parseCount(name, takeValue());
+        break;
+      case "ignore-case":
+        options.ignoreCase = true;
+        break;
+      case "trace-id":
+        options.traceId = takeValue();
+        break;
+      case "ip":
+        options.ip = takeValue();
+        break;
+      case "action":
+        options.action = takeValue();
+        break;
+      case "natural-id":
+        options.naturalId = takeValue();
+        break;
+      case "bus":
+        options.bus = parseCount(name, takeValue());
+        break;
+      case "files":
+        options.files = takeValue().split(",").map((s) => s.trim()).filter(Boolean);
+        break;
+      case "source":
+        options.source = takeValue();
+        break;
+      case "smrc-node":
+        options.smrcNode = takeValue();
+        break;
+      case "key":
+        options.key = takeValue();
+        break;
+      case "path":
+        options.path = takeValue();
+        break;
+      case "count":
+        options.count = parseCount(name, takeValue());
+        break;
+      case "sql":
+        options.sql = takeValue();
+        break;
+      case "limit":
+        options.limit = parseCount(name, takeValue());
+        break;
+      case "max-chars":
+        options.maxChars = parseCount(name, takeValue());
+        break;
+      case "max-lines":
+        options.maxLines = parseCount(name, takeValue());
+        break;
+      case "token":
+        options.token = takeValue();
+        break;
+      case "context-xml-path":
+        options.contextXmlPath = takeValue();
+        break;
+      case "gateway-id":
+      case "gateway":
+        options.gatewayId = takeValue();
+        break;
+      case "room-code":
+        options.roomCode = takeValue();
+        break;
+      case "config-id":
+        options.configId = takeValue();
+        break;
+      case "method":
+        options.method = takeValue();
+        break;
+      case "endpoint":
+        options.endpoint = takeValue();
+        break;
+      case "data":
+        options.data = takeValue();
+        break;
+      case "skip-preflight":
+        options.skipPreflight = true;
+        break;
+      case "skip-delete-configs":
+        options.skipDeleteConfigs = true;
         break;
       default:
         throw new Error(`Option không hỗ trợ: --${name} (dùng --help)`);

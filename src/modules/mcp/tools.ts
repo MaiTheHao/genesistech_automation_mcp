@@ -4,7 +4,14 @@ import { verifyService } from "../verify/index.ts";
 import { deployService } from "../deploy/index.ts";
 import { logsService } from "../logs/index.ts";
 import { logLevelsService } from "../loglevels/index.ts";
-import { smrsiotService, smrcService } from "../smrs/index.ts";
+import {
+  smrsiotService,
+  smrsiotPreflightService,
+  smrcService,
+  smrcDbService,
+  smrcAdminService,
+} from "../smrs/index.ts";
+import { reconfigureGatewayService } from "../smrs/workflow.ts";
 import { DomainError } from "../shared/errors.ts";
 import { InvalidParamsError, isRecord, type McpRequestContext } from "./protocol.ts";
 import {
@@ -131,6 +138,11 @@ export const TOOLS: McpToolDefinition[] = [
         max_chars: integerProp("Max returned chars (default 8192)", 1),
         grep: { type: "string", description: "Extended regex filter" },
         file: { type: "string", description: "Log file(s) relative to logsDir or absolute" },
+        since: { type: "string", description: "Time filter (ISO timestamp or journalctl --since)" },
+        context: integerProp("Context lines around grep match (0-20)"),
+        ignore_case: booleanProp("Case-insensitive filter"),
+        trace_id: { type: "string", description: "Literal traceId filter" },
+        ip: { type: "string", description: "Literal IP address filter" },
       },
       required: ["node"],
       additionalProperties: false,
@@ -149,7 +161,7 @@ export const TOOLS: McpToolDefinition[] = [
   },
   {
     name: "smrsiot",
-    description: "SMRSIOT read-only inspect: telemetry, devices, config, diag.",
+    description: "SMRSIOT read-only inspect: telemetry, devices, config, diag, preflight.",
     annotations: { title: "SMRSIOT", ...READ_ONLY_BASE, openWorldHint: true },
     inputSchema: {
       type: "object",
@@ -158,13 +170,15 @@ export const TOOLS: McpToolDefinition[] = [
         cluster: CLUSTER,
         action: {
           type: "string",
-          enum: ["telemetry", "devices", "config", "diag_w1", "diag_i2c"],
+          enum: ["telemetry", "devices", "config", "diag_w1", "diag_i2c", "preflight"],
           description: "Inspection action",
         },
         natural_id: { type: "string", description: "Device naturalId" },
         bus: integerProp("I2C bus number"),
         files: stringArrayProp("Config files"),
         context: { type: "string", description: "App context override" },
+        source: { type: "string", enum: ["local", "remote"], description: "Preflight config source" },
+        smrc_node: { type: "string", description: "Optional SMRC node for roomCode DB cross-check" },
       },
       required: ["node", "action"],
       additionalProperties: false,
@@ -189,6 +203,8 @@ export const TOOLS: McpToolDefinition[] = [
         path: { type: "string", description: "Probe URL path" },
         count: integerProp("Probe request count"),
         lines: integerProp("Log lines to scan"),
+        max_chars: integerProp("Max returned chars for recentLines (default 12000)", 200),
+        max_lines: integerProp("Max recentLines returned (default 50)", 1),
       },
       required: ["node", "action"],
       additionalProperties: false,
@@ -286,131 +302,87 @@ export const TOOLS: McpToolDefinition[] = [
       additionalProperties: false,
     },
   },
-];
-
-const LEGACY_TOOLS: McpToolDefinition[] = [
   {
-    name: "list_clusters",
-    description: "Deprecated: use inventory.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
-    annotations: { ...READ_ONLY_BASE, openWorldHint: false },
-  },
-  {
-    name: "list_nodes",
-    description: "Deprecated: use inventory format=full.",
-    inputSchema: {
-      type: "object",
-      properties: { cluster: CLUSTER },
-      additionalProperties: false,
-    },
-    annotations: { ...READ_ONLY_BASE, openWorldHint: false },
-  },
-  {
-    name: "get_node",
-    description: "Deprecated: use inventory node=<id> format=full.",
+    name: "smrc_db",
+    description: "Read-only secret-safe SMRC database query & telemetry freshness metrics.",
+    annotations: { title: "SMRC DB Read-Only", ...READ_ONLY_BASE, openWorldHint: true },
     inputSchema: {
       type: "object",
       properties: {
-        selector: { type: "string", description: "Node selector" },
+        node: NODE,
         cluster: CLUSTER,
-      },
-      required: ["selector"],
-      additionalProperties: false,
-    },
-    annotations: { ...READ_ONLY_BASE, openWorldHint: false },
-  },
-  {
-    name: "validate_config",
-    description: "Deprecated: use validate.",
-    inputSchema: {
-      type: "object",
-      properties: { cluster: CLUSTER },
-      additionalProperties: false,
-    },
-    annotations: { ...READ_ONLY_BASE, openWorldHint: false },
-  },
-  {
-    name: "verify_node",
-    description: "Deprecated: use health mode=verify.",
-    inputSchema: {
-      type: "object",
-      properties: { selector: { type: "string" }, cluster: CLUSTER },
-      additionalProperties: false,
-    },
-    annotations: { ...READ_ONLY_BASE, openWorldHint: true },
-  },
-  {
-    name: "node_status",
-    description: "Deprecated: use health mode=status.",
-    inputSchema: {
-      type: "object",
-      properties: { selector: { type: "string" }, cluster: CLUSTER },
-      additionalProperties: false,
-    },
-    annotations: { ...READ_ONLY_BASE, openWorldHint: true },
-  },
-  {
-    name: "service_control",
-    description: "Deprecated: use service.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        selector: { type: "string" },
-        cluster: CLUSTER,
-        action: { type: "string", enum: ["start", "stop", "restart"] },
-        timeout_seconds: integerProp("Readiness timeout seconds"),
-        allow_write: booleanProp("Allow mutation on ro node"),
-        dry_run: booleanProp("Plan only"),
-      },
-      required: ["selector", "action"],
-      additionalProperties: false,
-    },
-    annotations: { ...MUTATING },
-  },
-  {
-    name: "deploy_node",
-    description: "Deprecated: use deploy.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        selector: { type: "string" },
-        cluster: CLUSTER,
-        app: { type: "string" },
-        artifact: { type: "string" },
-        context: { type: "string" },
-        with_config: booleanProp("Upload config files"),
-        build: booleanProp("Force build"),
-        no_build: booleanProp("Skip build"),
-        with_tests: booleanProp("Run maven tests"),
-        timeout_seconds: integerProp("Readiness timeout seconds"),
-        dry_run: booleanProp("Plan only"),
-        allow_write: booleanProp("Allow mutation on ro node"),
-      },
-      required: ["selector"],
-      additionalProperties: false,
-    },
-    annotations: { ...MUTATING },
-  },
-  {
-    name: "get_logs",
-    description: "Deprecated: use logs.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        selector: { type: "string" },
-        cluster: CLUSTER,
-        lines: integerProp("Lines per file"),
-        grep: { type: "string" },
-        file: { type: "string" },
-        journal: {
-          type: ["boolean", "integer"],
-          description: "true for 80 journal lines, or line count",
+        action: {
+          type: "string",
+          enum: ["query", "telemetry_metrics"],
+          description: "DB inspection action",
         },
+        sql: { type: "string", description: "Single read-only SQL statement (SELECT/SHOW/DESCRIBE/EXPLAIN)" },
+        limit: integerProp("Max rows (1-500)", 1),
+        context_xml_path: { type: "string", description: "Explicit Tomcat context.xml path override" },
+        gateway_id: { type: "string", description: "Gateway ID filter for telemetry_metrics" },
+        natural_ids: stringArrayProp("Natural IDs filter for telemetry_metrics"),
+        stale_threshold_seconds: integerProp("Freshness threshold in seconds", 1),
       },
-      required: ["selector"],
+      required: ["node", "action"],
       additionalProperties: false,
     },
-    annotations: { ...READ_ONLY_BASE, openWorldHint: true },
+  },
+  {
+    name: "smrc_admin",
+    description: "SMRC HTTP API operations: rooms, hardware-configs, setup, on-demand telemetry.",
+    annotations: { title: "SMRC Admin API", ...MUTATING },
+    inputSchema: {
+      type: "object",
+      properties: {
+        node: NODE,
+        cluster: CLUSTER,
+        action: {
+          type: "string",
+          enum: [
+            "list_rooms",
+            "upsert_room",
+            "list_hardware_configs",
+            "delete_hardware_configs",
+            "trigger_setup",
+            "trigger_telemetry",
+          ],
+          description: "SMRC API operation",
+        },
+        room_code: { type: "string", description: "Room code for upsert_room" },
+        gateway_id: { type: "string", description: "Gateway ID" },
+        config_id: { type: "string", description: "Hardware config ID for delete_hardware_configs" },
+        method: { type: "string", enum: ["POST", "PUT"], description: "HTTP method for upsert_room" },
+        endpoint: { type: "string", description: "Optional setup endpoint path override" },
+        payload: { type: "object", description: "JSON body for upsert_room or trigger_setup" },
+        token: { type: "string", description: "Optional SMRC bearer token override" },
+        dry_run: booleanProp("Plan only"),
+        allow_write: booleanProp("Allow mutation on ro node"),
+      },
+      required: ["node", "action"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "reconfigure_gateway",
+    description: "Orchestrated gateway reconfiguration: preflight, backup, push, restart, delete configs, setup, verify telemetry.",
+    annotations: { title: "Reconfigure Gateway", ...MUTATING },
+    inputSchema: {
+      type: "object",
+      properties: {
+        gateway: { type: "string", description: "Gateway node selector (<node> or <cluster>/<node>)" },
+        smrc_node: { type: "string", description: "SMRC main server node selector" },
+        cluster: CLUSTER,
+        gateway_id: { type: "string", description: "Gateway ID override (defaults to gateway node id)" },
+        files: stringArrayProp("Config files to push (default config.properties, setup.json)"),
+        skip_preflight: booleanProp("Skip preflight validation"),
+        skip_delete_configs: booleanProp("Skip deleting existing hardware-configs"),
+        timeout_seconds: integerProp("Restart readiness timeout seconds"),
+        dry_run: booleanProp("Plan only (runs read-only preflight, zero mutations)"),
+        allow_write: booleanProp("Allow mutation on ro node"),
+      },
+      required: ["gateway", "smrc_node"],
+      additionalProperties: false,
+    },
   },
 ];
 
@@ -493,14 +465,29 @@ function nodeFromArgs(args: Record<string, unknown>): ResolvedNode {
   return getConfigService().resolveNode(selector, cluster ? { cluster } : {});
 }
 
-function makeProgress(ctx: McpRequestContext): (event: { message?: string }) => void {
+function makeProgress(
+  ctx: McpRequestContext,
+): (event: { progress?: number; total?: number; message?: string; phase?: string; nodeId?: string }) => void {
   let step = 0;
   return (event) => {
     step += 1;
-    ctx.progress?.({
-      progress: step,
+    const update: {
+      progress: number;
+      total?: number;
+      message?: string;
+      phase?: string;
+      nodeId?: string;
+    } = {
+      progress: event.progress ?? step,
+      ...(event.total !== undefined ? { total: event.total } : {}),
       ...(event.message !== undefined ? { message: event.message } : {}),
-    });
+      ...(event.phase !== undefined ? { phase: event.phase } : {}),
+      ...(event.nodeId !== undefined ? { nodeId: event.nodeId } : {}),
+    };
+    ctx.progress?.(update);
+    if (ctx.onProgress && ctx.onProgress !== ctx.progress) {
+      ctx.onProgress(update);
+    }
   };
 }
 
@@ -591,6 +578,8 @@ async function healthHandler(args: Record<string, unknown>, ctx: McpRequestConte
           id: node.id,
           ok: status.ok,
           active: status.active,
+          ssh: status.ssh,
+          service: status.service,
           probes: status.probes,
         };
       } catch (error) {
@@ -642,6 +631,20 @@ function logsHandler(args: Record<string, unknown>): unknown {
   if (maxChars < 1) throw new InvalidParamsError("max_chars must be >= 1");
   const grep = readString(args, ["grep"], "grep");
   const file = readString(args, ["file"], "file");
+  const since = readString(args, ["since"], "since");
+  const context = readNumber(args, ["context"], "context");
+  const ignoreCase = readBoolean(args, ["ignore_case", "ignoreCase"], "ignore_case");
+  const traceId = readString(args, ["trace_id", "traceId"], "trace_id");
+  const ip = readString(args, ["ip"], "ip");
+
+  const filterOpts = {
+    ...(grep !== undefined ? { grep } : {}),
+    ...(since !== undefined ? { since } : {}),
+    ...(context !== undefined ? { context } : {}),
+    ...(ignoreCase !== undefined ? { ignoreCase } : {}),
+    ...(traceId !== undefined ? { traceId } : {}),
+    ...(ip !== undefined ? { ip } : {}),
+  };
 
   let text: string;
   let files: string[] | undefined;
@@ -649,19 +652,19 @@ function logsHandler(args: Record<string, unknown>): unknown {
     const result = logsService.readPreset(node, {
       preset,
       lines,
-      ...(grep !== undefined ? { grep } : {}),
+      ...filterOpts,
       ...(file !== undefined ? { file } : {}),
       ...(source === "journal" ? { journal: lines } : {}),
     });
     text = result.text;
     files = result.files;
   } else if (source === "journal") {
-    const result = logsService.journal(node, lines, grep);
+    const result = logsService.journal(node, lines, filterOpts);
     text = result.text;
   } else {
     const result = logsService.read(node, {
       lines,
-      ...(grep !== undefined ? { grep } : {}),
+      ...filterOpts,
       ...(file !== undefined ? { file } : {}),
     });
     text = result.text;
@@ -689,6 +692,9 @@ function smrsiotHandler(args: Record<string, unknown>): unknown {
   const bus = readNumber(args, ["bus"], "bus");
   const files = readStringArray(args, ["files"], "files");
   const context = readString(args, ["context"], "context");
+  const sourceRaw = readString(args, ["source"], "source");
+  const smrcNodeSelector = readString(args, ["smrc_node", "smrcNode"], "smrc_node");
+  const cluster = readString(args, ["cluster"], "cluster");
   switch (action) {
     case "telemetry":
       return smrsiotService.getTelemetry(node, context !== undefined ? { context } : {});
@@ -700,8 +706,25 @@ function smrsiotHandler(args: Record<string, unknown>): unknown {
       return smrsiotService.diagW1(node);
     case "diag_i2c":
       return smrsiotService.diagI2c(node, bus !== undefined ? { bus } : {});
+    case "preflight": {
+      if (sourceRaw !== undefined && sourceRaw !== "local" && sourceRaw !== "remote") {
+        throw new InvalidParamsError("source must be local or remote");
+      }
+      let knownRoomCodes: string[] | undefined;
+      if (smrcNodeSelector) {
+        const smrcNode = getConfigService().resolveNode(smrcNodeSelector, cluster ? { cluster } : {});
+        const roomQuery = smrcDbService.query(smrcNode, { sql: "SELECT code FROM rooms", limit: 500 });
+        knownRoomCodes = roomQuery.rows.map((r) => r.code ?? r.room_code ?? "").filter(Boolean);
+      }
+      return smrsiotPreflightService.validate(node, {
+        ...(sourceRaw ? { source: sourceRaw as "local" | "remote" } : {}),
+        ...(knownRoomCodes ? { knownRoomCodes } : {}),
+      });
+    }
     default:
-      throw new InvalidParamsError("action must be one of: telemetry, devices, config, diag_w1, diag_i2c");
+      throw new InvalidParamsError(
+        "action must be one of: telemetry, devices, config, diag_w1, diag_i2c, preflight",
+      );
   }
 }
 
@@ -713,9 +736,15 @@ function smrcHandler(args: Record<string, unknown>): unknown {
   const probePath = readString(args, ["path"], "path");
   const count = readNumber(args, ["count"], "count");
   const lines = readNumber(args, ["lines"], "lines");
+  const maxChars = readNumber(args, ["max_chars", "maxChars"], "max_chars");
+  const maxLines = readNumber(args, ["max_lines", "maxLines"], "max_lines");
   switch (action) {
     case "telemetry_status":
-      return smrcService.getTelemetryStatus(node, lines !== undefined ? { lines } : {});
+      return smrcService.getTelemetryStatus(node, {
+        ...(lines !== undefined ? { lines } : {}),
+        ...(maxChars !== undefined ? { maxChars } : {}),
+        ...(maxLines !== undefined ? { maxLines } : {}),
+      });
     case "context_config":
       return smrcService.getContextConfig(node, {
         ...(context !== undefined ? { context } : {}),
@@ -840,6 +869,138 @@ async function appConfigHandler(args: Record<string, unknown>, ctx: McpRequestCo
   }
 }
 
+function smrcDbHandler(args: Record<string, unknown>): unknown {
+  const node = nodeFromArgs(args);
+  const action = requireString(args, ["action"], "action");
+  const sql = readString(args, ["sql"], "sql");
+  const limit = readNumber(args, ["limit"], "limit");
+  const contextXmlPath = readString(args, ["context_xml_path", "contextXmlPath"], "context_xml_path");
+  const gatewayId = readString(args, ["gateway_id", "gatewayId"], "gateway_id");
+  const naturalIds = readStringArray(args, ["natural_ids", "naturalIds"], "natural_ids");
+  const staleThresholdSeconds = readNumber(
+    args,
+    ["stale_threshold_seconds", "staleThresholdSeconds"],
+    "stale_threshold_seconds",
+  );
+  switch (action) {
+    case "query":
+      if (!sql) throw new InvalidParamsError("Missing required parameter: sql");
+      return smrcDbService.query(node, {
+        sql,
+        ...(limit !== undefined ? { limit } : {}),
+        ...(contextXmlPath !== undefined ? { contextXmlPath } : {}),
+      });
+    case "telemetry_metrics":
+      return smrcDbService.getTelemetryMetrics(node, {
+        ...(gatewayId !== undefined ? { gatewayId } : {}),
+        ...(naturalIds !== undefined ? { naturalIds } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(staleThresholdSeconds !== undefined ? { staleThresholdSeconds } : {}),
+      });
+    default:
+      throw new InvalidParamsError("action must be one of: query, telemetry_metrics");
+  }
+}
+
+function smrcAdminHandler(args: Record<string, unknown>): unknown {
+  const node = nodeFromArgs(args);
+  const action = requireString(args, ["action"], "action");
+  const roomCode = readString(args, ["room_code", "roomCode"], "room_code");
+  const gatewayId = readString(args, ["gateway_id", "gatewayId"], "gateway_id");
+  const configId = readString(args, ["config_id", "configId"], "config_id");
+  const method = readString(args, ["method"], "method");
+  const endpoint = readString(args, ["endpoint"], "endpoint");
+  const token = readString(args, ["token", "api_token", "apiToken"], "token");
+  const dryRun = readBoolean(args, ["dry_run", "dryRun"], "dry_run") ?? false;
+  const allowWrite = readBoolean(args, ["allow_write", "allowWrite"], "allow_write");
+  const payloadRaw = args.payload;
+  let payload: Record<string, unknown> | undefined;
+  if (payloadRaw !== undefined && payloadRaw !== null) {
+    if (!isRecord(payloadRaw)) throw new InvalidParamsError("payload must be an object");
+    payload = payloadRaw;
+  }
+
+  switch (action) {
+    case "list_rooms":
+      return smrcAdminService.listRooms(node, token ? { token } : {});
+    case "upsert_room":
+      if (!roomCode) throw new InvalidParamsError("Missing required parameter: room_code");
+      if (method !== undefined && method !== "POST" && method !== "PUT") {
+        throw new InvalidParamsError("method must be POST or PUT");
+      }
+      return smrcAdminService.upsertRoom(node, {
+        roomCode,
+        payload: payload ?? {},
+        ...(method ? { method: method as "POST" | "PUT" } : {}),
+        ...(token ? { token } : {}),
+        dryRun,
+        allowWrite,
+      });
+    case "list_hardware_configs":
+      return smrcAdminService.listHardwareConfigs(node, {
+        ...(gatewayId ? { gatewayId } : {}),
+        ...(token ? { token } : {}),
+      });
+    case "delete_hardware_configs":
+      return smrcAdminService.deleteHardwareConfigs(node, {
+        ...(gatewayId ? { gatewayId } : {}),
+        ...(configId ? { configId } : {}),
+        ...(token ? { token } : {}),
+        dryRun,
+        allowWrite,
+      });
+    case "trigger_setup":
+      if (!gatewayId) throw new InvalidParamsError("Missing required parameter: gateway_id");
+      return smrcAdminService.triggerSetup(node, {
+        gatewayId,
+        ...(payload ? { payload } : {}),
+        ...(endpoint ? { endpoint } : {}),
+        ...(token ? { token } : {}),
+        dryRun,
+        allowWrite,
+      });
+    case "trigger_telemetry":
+      if (!gatewayId) throw new InvalidParamsError("Missing required parameter: gateway_id");
+      return smrcAdminService.triggerTelemetry(node, {
+        gatewayId,
+        ...(token ? { token } : {}),
+        dryRun,
+        allowWrite,
+      });
+    default:
+      throw new InvalidParamsError(
+        "action must be one of: list_rooms, upsert_room, list_hardware_configs, delete_hardware_configs, trigger_setup, trigger_telemetry",
+      );
+  }
+}
+
+async function reconfigureGatewayHandler(
+  args: Record<string, unknown>,
+  ctx: McpRequestContext,
+): Promise<unknown> {
+  const gatewaySelector = requireString(args, ["gateway", "node"], "gateway");
+  const smrcSelector = requireString(args, ["smrc_node", "smrcNode"], "smrc_node");
+  const cluster = readString(args, ["cluster"], "cluster");
+  const config = getConfigService();
+  const gatewayNode = config.resolveNode(gatewaySelector, cluster ? { cluster } : {});
+  const smrcNode = config.resolveNode(smrcSelector, cluster ? { cluster } : {});
+  return await reconfigureGatewayService.run(gatewayNode, smrcNode, {
+    gatewayId: readString(args, ["gateway_id", "gatewayId"], "gateway_id"),
+    files: readStringArray(args, ["files"], "files"),
+    skipPreflight: readBoolean(args, ["skip_preflight", "skipPreflight"], "skip_preflight"),
+    skipDeleteConfigs: readBoolean(
+      args,
+      ["skip_delete_configs", "skipDeleteConfigs"],
+      "skip_delete_configs",
+    ),
+    timeoutSeconds: readNumber(args, ["timeout_seconds", "timeoutSeconds", "timeout"], "timeout_seconds"),
+    dryRun: readBoolean(args, ["dry_run", "dryRun"], "dry_run") ?? false,
+    allowWrite: readBoolean(args, ["allow_write", "allowWrite"], "allow_write"),
+    signal: ctx.signal,
+    onProgress: makeProgress(ctx),
+  });
+}
+
 type ToolHandler = (args: Record<string, unknown>, ctx: McpRequestContext) => unknown | Promise<unknown>;
 
 const BASE_HANDLERS: Record<string, ToolHandler> = {
@@ -854,129 +1015,17 @@ const BASE_HANDLERS: Record<string, ToolHandler> = {
   deploy: deployHandler,
   set_log_levels: setLogLevelsHandler,
   app_config: appConfigHandler,
+  smrc_db: smrcDbHandler,
+  smrc_admin: smrcAdminHandler,
+  reconfigure_gateway: reconfigureGatewayHandler,
 };
-
-const LEGACY_HANDLERS: Record<string, ToolHandler> = {
-  async list_clusters(_args, ctx) {
-    const result = inventoryHandler({}) as { clusters: unknown };
-    return result.clusters;
-  },
-  async list_nodes(args, ctx) {
-    const cluster = readString(args, ["cluster"], "cluster");
-    const result = inventoryHandler({
-      ...(cluster !== undefined ? { cluster } : {}),
-      format: "full",
-    }) as { nodes: unknown };
-    return result.nodes;
-  },
-  async get_node(args, ctx) {
-    const selector = requireString(args, ["selector", "node"], "selector");
-    const cluster = readString(args, ["cluster"], "cluster");
-    const result = inventoryHandler({
-      node: selector,
-      ...(cluster !== undefined ? { cluster } : {}),
-      format: "full",
-    }) as { node: unknown };
-    return result.node;
-  },
-  validate_config: validateHandler,
-  async verify_node(args, ctx) {
-    const selector = readString(args, ["selector", "node"], "selector");
-    const cluster = readString(args, ["cluster"], "cluster");
-    if (selector === undefined && cluster === undefined) {
-      throw new InvalidParamsError("Provide selector or cluster");
-    }
-    const result = (await healthHandler(
-      {
-        ...(selector !== undefined ? { node: selector } : {}),
-        ...(cluster !== undefined ? { cluster } : {}),
-        mode: "verify",
-        format: "full",
-      },
-      ctx,
-    )) as { ok: boolean; results: unknown };
-    return { ok: result.ok, results: result.results };
-  },
-  async node_status(args, ctx) {
-    const selector = readString(args, ["selector", "node"], "selector");
-    const cluster = readString(args, ["cluster"], "cluster");
-    if (selector === undefined && cluster === undefined) {
-      throw new InvalidParamsError("Provide selector or cluster");
-    }
-    const result = (await healthHandler(
-      {
-        ...(selector !== undefined ? { node: selector } : {}),
-        ...(cluster !== undefined ? { cluster } : {}),
-        mode: "status",
-        format: "full",
-      },
-      ctx,
-    )) as {
-      ok: boolean;
-      results: Array<HealthNodeResult>;
-    };
-    return {
-      ok: result.ok,
-      results: result.results.map((item) => ({
-        selector: item.selector,
-        cluster: item.cluster,
-        id: item.id,
-        ok: item.ok,
-        status: item.error
-          ? { active: `error: ${item.error}`, probes: [], ok: false }
-          : { active: item.active ?? "", probes: item.probes ?? [], ok: item.ok },
-      })),
-    };
-  },
-  service_control: serviceHandler,
-  deploy_node: deployHandler,
-  async get_logs(args, ctx) {
-    const journalRaw = args.journal;
-    let source: "app" | "journal" | undefined;
-    let lines = readNumber(args, ["lines"], "lines");
-    if (journalRaw !== undefined && journalRaw !== null) {
-      if (journalRaw === true) {
-        source = "journal";
-        if (lines === undefined) lines = 80;
-      } else if (journalRaw === false) {
-        source = "app";
-      } else if (
-        typeof journalRaw === "number" &&
-        Number.isInteger(journalRaw) &&
-        journalRaw >= 0
-      ) {
-        source = "journal";
-        lines = journalRaw;
-      } else {
-        throw new InvalidParamsError("journal must be a boolean or an integer >= 0");
-      }
-    }
-    const forwarded: Record<string, unknown> = { ...args };
-    delete forwarded.journal;
-    if (source !== undefined) forwarded.source = source;
-    if (lines !== undefined) forwarded.lines = lines;
-    if (forwarded.node === undefined && forwarded.selector !== undefined) {
-      forwarded.node = forwarded.selector;
-    }
-    return logsHandler(forwarded);
-  },
-};
-
-function legacyEnabled(): boolean {
-  return process.env.GENESISTECH_MCP_LEGACY_TOOLS === "1";
-}
 
 export function listTools(): McpToolDefinition[] {
-  const tools = structuredClone(TOOLS);
-  if (legacyEnabled()) {
-    tools.push(...structuredClone(LEGACY_TOOLS));
-  }
-  return tools;
+  return structuredClone(TOOLS);
 }
 
 export function hasTool(name: string): boolean {
-  if (Object.prototype.hasOwnProperty.call(BASE_HANDLERS, name)) return true;
-  return legacyEnabled() && Object.prototype.hasOwnProperty.call(LEGACY_HANDLERS, name);
+  return Object.prototype.hasOwnProperty.call(BASE_HANDLERS, name);
 }
 
 export async function callTool(
@@ -987,9 +1036,5 @@ export async function callTool(
   const context: McpRequestContext = ctx ?? { signal: new AbortController().signal };
   const base = BASE_HANDLERS[name];
   if (base) return await base(args, context);
-  if (legacyEnabled()) {
-    const legacy = LEGACY_HANDLERS[name];
-    if (legacy) return await legacy(args, context);
-  }
   throw new InvalidParamsError(`Unknown tool: ${name}`);
 }

@@ -7,12 +7,27 @@ export interface ProbeResult {
   path: string;
   code: number;
   accepted: boolean;
+  reason?: string;
+}
+
+export interface SshCheckStatus {
+  ok: boolean;
+  latencyMs: number;
+  error?: string;
+}
+
+export interface ServiceCheckStatus {
+  ok: boolean;
+  active: string;
+  error?: string;
 }
 
 export interface ServiceStatus {
   active: string;
   probes: ProbeResult[];
   ok: boolean;
+  ssh: SshCheckStatus;
+  service: ServiceCheckStatus;
 }
 
 export interface WaitReadyResult {
@@ -106,6 +121,24 @@ export function assertWritable(
 }
 
 export class RuntimeService {
+  checkTransport(node: ResolvedNode): SshCheckStatus {
+    const started = Date.now();
+    try {
+      const transport = getTransportService().forNode(node);
+      const res = transport.run("true", { check: false, capture: true });
+      const latencyMs = Date.now() - started;
+      if (res.status !== 0) {
+        const error = (res.stderr || res.stdout).trim() || `transport exit ${res.status}`;
+        return { ok: false, latencyMs, error };
+      }
+      return { ok: true, latencyMs };
+    } catch (error) {
+      const latencyMs = Date.now() - started;
+      const msg = error instanceof Error ? error.message : String(error);
+      return { ok: false, latencyMs, error: msg };
+    }
+  }
+
   isActive(node: ResolvedNode): string {
     const transport = getTransportService().forNode(node);
     const result = transport.run(
@@ -127,22 +160,50 @@ export class RuntimeService {
       const raw = result.stdout.trim();
       const parsed = raw ? Number(raw) : 0;
       const code = Number.isFinite(parsed) ? parsed : 0;
-      results.push({
+      const accepted = probe.accept.includes(code);
+      const stderrReason = result.stderr.trim();
+      const entry: ProbeResult = {
         path: probe.path,
         code,
-        accepted: probe.accept.includes(code),
-      });
+        accepted,
+      };
+      if (!accepted && (code === 0 || stderrReason)) {
+        entry.reason = stderrReason || "loopback HTTP probe failed or timed out (HTTP 000)";
+      }
+      results.push(entry);
     }
     return results;
   }
 
   status(node: ResolvedNode): ServiceStatus {
+    const ssh = this.checkTransport(node);
+    if (!ssh.ok) {
+      return {
+        active: "unreachable",
+        probes: [],
+        ok: false,
+        ssh,
+        service: {
+          ok: false,
+          active: "unreachable",
+          ...(ssh.error ? { error: ssh.error } : {}),
+        },
+      };
+    }
     const active = this.isActive(node);
+    const serviceOk = active === "active";
+    const service: ServiceCheckStatus = {
+      ok: serviceOk,
+      active,
+      ...(!serviceOk ? { error: `service state: ${active || "unknown"}` } : {}),
+    };
     const probes = this.probes(node);
     return {
       active,
       probes,
-      ok: active === "active" && probes.every((probe) => probe.accepted),
+      ok: serviceOk && probes.every((probe) => probe.accepted),
+      ssh,
+      service,
     };
   }
 

@@ -58,6 +58,14 @@ const PROMPTS: McpPromptDefinition[] = [
       { name: "natural_id", description: "Device naturalId to inspect" },
     ],
   },
+  {
+    name: "reconfigure-gateway",
+    description: "Safely reconfigure a gateway (preflight, push, restart, SMRC setup, telemetry verify).",
+    arguments: [
+      { name: "gateway", description: "Gateway node selector (<node> or <cluster>/<node>)", required: true },
+      { name: "smrc_node", description: "SMRC main server node selector", required: true },
+    ],
+  },
 ];
 
 export function listPrompts(): McpPromptDefinition[] {
@@ -159,6 +167,18 @@ export function getPrompt(name: string, args?: Record<string, string>): McpPromp
         `- Call \`smrsiot\` (node="${node}", action="telemetry") to inspect satellite telemetry.`,
         `- Call \`smrsiot\` (node="${node}", action="devices"${deviceArg}) to inspect configured devices.`,
         `- When hardware is suspect, call \`smrsiot\` (node="${node}", action="diag_w1") or action="diag_i2c".`,
+      ]);
+    }
+    case "reconfigure-gateway": {
+      const gateway = readArg(args, "gateway");
+      const smrcNode = readArg(args, "smrc_node");
+      if (!gateway) throw new InvalidParamsError("Missing required argument: gateway");
+      if (!smrcNode) throw new InvalidParamsError("Missing required argument: smrc_node");
+      return promptResult("Gateway reconfiguration workflow", [
+        `- Call \`smrsiot\` (node="${gateway}", action="preflight", source="local", smrc_node="${smrcNode}") to validate setup.json <-> config.properties <-> DB rooms.`,
+        `- Run \`reconfigure_gateway\` (gateway="${gateway}", smrc_node="${smrcNode}", dry_run=true) and review the 6-step plan with the user.`,
+        "- Ask for explicit confirmation before executing mutations (enable allow_write=true only when requested on ro nodes).",
+        `- Apply \`reconfigure_gateway\` (gateway="${gateway}", smrc_node="${smrcNode}", dry_run=false) and verify telemetry metrics freshness.`,
       ]);
     }
     default:

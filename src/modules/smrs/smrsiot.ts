@@ -308,8 +308,8 @@ export class SmrsiotService {
 
     for (const name of files) {
       const remotePath = path.posix.join(configDir, name);
-      const cmd = `sudo -n cat ${shQuote(remotePath)}`;
-      const res = transport.run(cmd, { check: false, capture: true });
+      const cmd = `cat ${shQuote(remotePath)}`;
+      const res = transport.run(cmd, { sudo: true, check: false, capture: true });
       if (res.status !== 0) {
         throw new DomainError("TRANSPORT_ERROR", `Không đọc được ${remotePath} trên ${node.id}`, {
           details: { status: res.status, stderr: res.stderr.trim(), stdout: res.stdout.trim() },
@@ -339,7 +339,7 @@ export class SmrsiotService {
     const configDir = this.resolveConfigDir(node);
     const transport = getTransportService().forNode(node);
     const remotePath = path.posix.join(configDir, "setup.json");
-    const res = transport.run(`sudo -n cat ${shQuote(remotePath)}`, { check: false, capture: true });
+    const res = transport.run(`cat ${shQuote(remotePath)}`, { sudo: true, check: false, capture: true });
     if (res.status !== 0) {
       throw new DomainError("TRANSPORT_ERROR", `Không đọc được ${remotePath} trên ${node.id}`, {
         details: { status: res.status, stderr: res.stderr.trim() },
@@ -437,7 +437,7 @@ export class SmrsiotService {
     ].join("\n");
 
     const transport = getTransportService().forNode(node);
-    const res = transport.run(`sudo -n sh -lc ${shQuote(script)}`, { check: false, capture: true });
+    const res = transport.run(`sh -lc ${shQuote(script)}`, { sudo: true, check: false, capture: true });
     if (res.status !== 0) {
       throw new DomainError("TRANSPORT_ERROR", `getTelemetry thất bại trên ${node.id}`, {
         details: { status: res.status, stderr: res.stderr.trim() },
@@ -651,7 +651,7 @@ export class SmrsiotService {
     ].join("\n");
 
     const transport = getTransportService().forNode(node);
-    const res = transport.run(`sudo -n sh -lc ${shQuote(script)}`, { check: false, capture: true });
+    const res = transport.run(`sh -lc ${shQuote(script)}`, { sudo: true, check: false, capture: true });
     if (res.status !== 0) {
       throw new DomainError("TRANSPORT_ERROR", `diagI2c thất bại trên ${node.id}`, {
         details: { status: res.status, stderr: res.stderr.trim() },
@@ -738,7 +738,7 @@ export class SmrsiotService {
     const transport = getTransportService().forNode(node);
     const results: PullConfigFileResult[] = [];
     for (const item of planned) {
-      const buf = transport.runBuffer(`sudo -n cat ${shQuote(item.remotePath)}`, true);
+      const buf = transport.runBuffer(`cat ${shQuote(item.remotePath)}`, true);
       try {
         fs.mkdirSync(destDir, { recursive: true });
         let existed = false;
@@ -837,14 +837,14 @@ export class SmrsiotService {
       const backupPath = path.posix.join(backupDir, f.name);
       const script = [
         "set -eu",
-        `sudo -n mkdir -p ${shQuote(path.posix.dirname(remote))} ${shQuote(backupDir)}`,
-        `if sudo -n test -f ${shQuote(remote)}; then sudo -n cp -a ${shQuote(remote)} ${shQuote(backupPath)}; fi`,
-        `sudo -n cp ${shQuote(tmp)} ${shQuote(remote)}`,
-        `sudo -n chown ${shQuote(`${owner}:${group}`)} ${shQuote(remote)}`,
-        `sudo -n chmod ${shQuote(mode)} ${shQuote(remote)}`,
+        `mkdir -p ${shQuote(path.posix.dirname(remote))} ${shQuote(backupDir)}`,
+        `if test -f ${shQuote(remote)}; then cp -a ${shQuote(remote)} ${shQuote(backupPath)}; fi`,
+        `cp ${shQuote(tmp)} ${shQuote(remote)}`,
+        `chown ${shQuote(`${owner}:${group}`)} ${shQuote(remote)}`,
+        `chmod ${shQuote(mode)} ${shQuote(remote)}`,
         `rm -f ${shQuote(tmp)}`,
       ].join("\n");
-      const res = transport.run(`sh -lc ${shQuote(script)}`, { check: false, capture: true });
+      const res = transport.run(`sh -lc ${shQuote(script)}`, { sudo: true, check: false, capture: true });
       if (res.status !== 0) {
         throw new DomainError("TRANSPORT_ERROR", `pushConfig thất bại cho ${f.name} trên ${node.id}`, {
           details: { status: res.status, stderr: res.stderr.trim(), stdout: res.stdout.trim() },

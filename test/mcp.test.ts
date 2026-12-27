@@ -399,7 +399,7 @@ test("protocol negotiation, serverInfo, capabilities, instructions and ping", as
   );
 });
 
-test("tools/list golden 11-tool contract, annotations, no oneOf and token budget", async () => {
+test("tools/list golden 14-tool contract, annotations, no oneOf and token budget", async () => {
   const server = new McpServer();
   const response = await readJsonResponse(server, "tools/list");
   const tools = (response.result as {
@@ -418,9 +418,12 @@ test("tools/list golden 11-tool contract, annotations, no oneOf and token budget
     "health",
     "inventory",
     "logs",
+    "reconfigure_gateway",
     "service",
     "set_log_levels",
     "smrc",
+    "smrc_admin",
+    "smrc_db",
     "smrsiot",
     "validate",
   ]);
@@ -433,8 +436,16 @@ test("tools/list golden 11-tool contract, annotations, no oneOf and token budget
     "get_log_levels",
     "smrsiot",
     "smrc",
+    "smrc_db",
   ];
-  const mutatingNames = ["service", "deploy", "set_log_levels", "app_config"];
+  const mutatingNames = [
+    "service",
+    "deploy",
+    "set_log_levels",
+    "app_config",
+    "smrc_admin",
+    "reconfigure_gateway",
+  ];
   for (const tool of tools) {
     const annotation = tool.annotations ?? {};
     if (readOnlyNames.includes(tool.name)) {
@@ -454,14 +465,14 @@ test("tools/list golden 11-tool contract, annotations, no oneOf and token budget
   }
   assert.equal(tools.find((tool) => tool.name === "inventory")?.annotations?.openWorldHint, false);
   assert.equal(tools.find((tool) => tool.name === "validate")?.annotations?.openWorldHint, false);
-  for (const name of ["health", "logs", "get_log_levels", "smrsiot", "smrc"]) {
+  for (const name of ["health", "logs", "get_log_levels", "smrsiot", "smrc", "smrc_db"]) {
     assert.equal(tools.find((tool) => tool.name === name)?.annotations?.openWorldHint, true);
   }
 
   const serialized = JSON.stringify(tools);
   assert.equal(serialized.includes('"oneOf"'), false, "no tool schema may use oneOf");
   assert.equal(serialized.includes("--allow-write"), false);
-  assert.ok(serialized.length < 9000, `tools/list token budget exceeded: ${serialized.length} chars`);
+  assert.ok(serialized.length < 15000, `tools/list token budget exceeded: ${serialized.length} chars`);
   const setLevels = tools.find((tool) => tool.name === "set_log_levels");
   const setSchema = setLevels?.inputSchema.properties?.set as { type?: string } | undefined;
   assert.equal(setSchema?.type, "array");
@@ -1073,7 +1084,7 @@ test("resources list, templates, read inventory/node/schemas and -32002 unknown"
   assert.equal(missingUri.error?.code, -32602);
 });
 
-test("prompts list/get all four workflow prompts and missing arg errors", async () => {
+test("prompts list/get all five workflow prompts and missing arg errors", async () => {
   const server = new McpServer();
   const list = await readJsonResponse(server, "prompts/list");
   const prompts = (list.result as {
@@ -1081,7 +1092,7 @@ test("prompts list/get all four workflow prompts and missing arg errors", async 
   }).prompts;
   assert.deepEqual(
     prompts.map((prompt) => prompt.name).sort(),
-    ["adjust-log-levels", "diagnose-smrsiot", "safe-deploy", "triage-node"],
+    ["adjust-log-levels", "diagnose-smrsiot", "reconfigure-gateway", "safe-deploy", "triage-node"],
   );
   const safeDeploy = prompts.find((prompt) => prompt.name === "safe-deploy");
   assert.deepEqual(
@@ -1145,82 +1156,59 @@ test("prompts list/get all four workflow prompts and missing arg errors", async 
   assert.equal(missingName.error?.code, -32602);
 });
 
-test("GENESISTECH_MCP_LEGACY_TOOLS=1 opt-in aliases delegate to v3 handlers", async () => {
+test("smrc_db, smrc_admin, reconfigure_gateway and enhanced logs/health/smrsiot preflight dispatch correctly", async () => {
   const server = new McpServer();
-  const previous = process.env.GENESISTECH_MCP_LEGACY_TOOLS;
-  try {
-    delete process.env.GENESISTECH_MCP_LEGACY_TOOLS;
-    const base = await readJsonResponse(server, "tools/list");
-    assert.equal((base.result as { tools: unknown[] }).tools.length, 11);
+  // Legacy v2 aliases are removed
+  const unknownLegacy = await call(server, "list_clusters");
+  assert.equal(unknownLegacy.error?.code, -32602);
 
-    process.env.GENESISTECH_MCP_LEGACY_TOOLS = "1";
-    const legacy = await readJsonResponse(server, "tools/list");
-    const tools = (legacy.result as { tools: Array<{ name: string }> }).tools;
-    assert.equal(tools.length, 20);
-    for (const alias of [
-      "list_clusters",
-      "list_nodes",
-      "get_node",
-      "validate_config",
-      "verify_node",
-      "node_status",
-      "service_control",
-      "deploy_node",
-      "get_logs",
-    ]) {
-      assert.ok(tools.some((tool) => tool.name === alias), `missing legacy alias ${alias}`);
-    }
-    assert.equal(JSON.stringify(tools).includes('"oneOf"'), false);
+  // smrc_db blocks mutating SQL with isError DomainError
+  const badSql = contentOf(await call(server, "smrc_db", { node: "example-local", action: "query", sql: "DROP TABLE x" }));
+  assert.equal(badSql.isError, true);
+  assert.equal(badSql.data.error.code, "INVALID_ARGUMENT");
 
-    const clusters = contentOf(await call(server, "list_clusters"));
-    assert.equal(clusters.data.length, 1);
-    assert.equal(clusters.data[0].id, "example-cluster");
-    assert.equal(clusters.data[0].nodeCount, 3);
+  // smrc_admin dry_run and ro guard
+  const roBlocked = contentOf(
+    await call(server, "smrc_admin", { node: "example-ro", action: "trigger_telemetry", gateway_id: "gw-1" }),
+  );
+  assert.equal(roBlocked.isError, true);
+  assert.equal(roBlocked.data.error.code, "READONLY_NODE");
 
-    const nodes = contentOf(await call(server, "list_nodes", { cluster: "example-cluster" }));
-    assert.equal(nodes.data.length, 3);
-    assert.ok(nodes.data[0].selector.startsWith("example-cluster/"));
+  const dryTelemetry = contentOf(
+    await call(server, "smrc_admin", {
+      node: "example-ro",
+      action: "trigger_telemetry",
+      gateway_id: "gw-1",
+      dry_run: true,
+    }),
+  );
+  assert.equal(dryTelemetry.isError, false);
+  assert.equal(dryTelemetry.data.dryRun, true);
 
-    const node = contentOf(await call(server, "get_node", { selector: "example-node" }));
-    assert.equal(node.data.selector, "example-cluster/example-node");
-    assert.equal(node.text.includes(SECRET_VALUE), false);
+  // reconfigure_gateway dry_run & ro guard
+  const reconfRo = contentOf(
+    await call(server, "reconfigure_gateway", {
+      gateway: "example-node",
+      smrc_node: "example-ro",
+      dry_run: false,
+    }),
+  );
+  assert.equal(reconfRo.isError, true);
+  assert.equal(reconfRo.data.error.code, "READONLY_NODE");
 
-    const validation = contentOf(await call(server, "validate_config"));
-    assert.equal(validation.data.ok, true);
+  // reconfigure-gateway prompt
+  const reconfPrompt = await readJsonResponse(server, "prompts/get", {
+    name: "reconfigure-gateway",
+    arguments: { gateway: "example-node", smrc_node: "example-local" },
+  });
+  const promptText = (reconfPrompt.result as { messages: Array<{ content: { text: string } }> }).messages[0]!.content.text;
+  assert.ok(promptText.includes("reconfigure_gateway"));
 
-    const verify = contentOf(await call(server, "verify_node", { selector: "example-node" }));
-    assert.equal(verify.data.ok, true);
-    assert.ok(Array.isArray(verify.data.results));
-
-    const status = contentOf(await call(server, "node_status", { selector: "example-local" }));
-    assert.equal(status.data.ok, true);
-    assert.equal(status.data.results[0].status.active, "active");
-
-    const logs = contentOf(await call(server, "get_logs", { selector: "example-local", journal: true }));
-    assert.equal(logs.data.journal, 80);
-    assert.ok(logs.data.text.includes("journal-line-1"));
-
-    const badJournal = await call(server, "get_logs", { selector: "example-local", journal: "many" });
-    assert.equal(badJournal.error?.code, -32602);
-
-    const servicePlan = contentOf(
-      await call(server, "service_control", {
-        selector: "example-local",
-        action: "restart",
-        dry_run: true,
-      }),
-    );
-    assert.equal(servicePlan.data.dryRun, true);
-
-    const deployPlan = contentOf(
-      await call(server, "deploy_node", { selector: "example-local", dry_run: true }),
-    );
-    assert.equal(deployPlan.data.dryRun, true);
-    assert.equal("lines" in deployPlan.data, false);
-  } finally {
-    if (previous === undefined) delete process.env.GENESISTECH_MCP_LEGACY_TOOLS;
-    else process.env.GENESISTECH_MCP_LEGACY_TOOLS = previous;
-  }
+  // health full includes 3-layer ssh/service/probes
+  const healthFull = contentOf(await call(server, "health", { node: "example-local", mode: "status", format: "full" }));
+  assert.equal(healthFull.data.ok, true);
+  assert.equal(healthFull.data.results[0].ssh.ok, true);
+  assert.equal(healthFull.data.results[0].service.ok, true);
 });
 
 interface StdioHarness {
@@ -1469,7 +1457,7 @@ test("spawned node src/mcp.ts stdio handshake keeps stdout strictly JSON-RPC", a
   assert.equal(initResult.serverInfo.version, "3.0.0");
   assert.equal(initResult.instructions, MCP_INSTRUCTIONS);
   const listedTools = (list?.result as { tools: Array<{ name: string }> }).tools;
-  assert.equal(listedTools.length, 11);
+  assert.equal(listedTools.length, 14);
   assert.equal(stderr.includes("ReferenceError"), false);
   assert.equal(stdout.trim(), "");
 });

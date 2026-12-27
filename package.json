@@ -10,6 +10,7 @@
   },
   "scripts": {
     "genesistech": "node src/cli.ts",
+    "server": "node src/server.ts",
     "deploy": "node src/cli.ts deploy",
     "node-info": "node src/cli.ts node-info",
     "validate": "node src/cli.ts validate",
